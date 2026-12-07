@@ -1,5 +1,4 @@
 from typing import Optional
-import hashlib
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -16,7 +15,7 @@ from app.core.language import Lang, get_language
 from app.models.user import User
 from pydantic import BaseModel, Field
 
-from app.services import code_runner_client, content, grading, agent_service, exam, observability, limits
+from app.services import code_runner_client, content, curriculum, grading, agent_service, observability, limits, visualization
 from app.config import settings
 from app.services.diagrams import KINDS as diagram_kinds
 
@@ -37,11 +36,16 @@ async def list_tasks(
     return [TaskListItem.model_validate(t).model_copy(update={"title": content.title(t, lang)}) for t in result.scalars().all()]
 
 
+FULL_AI = {"mode": "full", "hint_limit": None, "hints_used": 0, "hints_left": None, "assignment_id": None,
+           "assignment_title": None, "improve_limit": None, "improve_left": None, "editor_checks": True}
+
+
 @router.get("/{task_id}/ai-policy")
 async def task_ai_policy(task_id: str, db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user)):
-    """How much the AI tutor may help with this task right now (an active assignment can limit or turn it off)."""
+    """The AI tutor helps fully with every task; "usage" says how much of today's allowance on the platform's key is
+    left (and whether the person uses their own key)."""
     task = await access.require_task_access(db, current_user, task_id)
-    return await exam.ai_policy(db, current_user, task)
+    return {**FULL_AI, "usage": await limits.usage(current_user)}
 
 
 class CheckIn(BaseModel):
@@ -52,10 +56,8 @@ class CheckIn(BaseModel):
 async def task_check(task_id: str, body: CheckIn, db: AsyncSession = Depends(get_db),
                      current_user: User = Depends(get_current_user)):
     """Compiler errors and warnings for the editor (the code is compiled, never run). Skipped quietly when the
-    student checks too often, when the runner is busy, or when the assignment turned the checks off."""
+    student checks too often or when the runner is busy."""
     task = await access.require_task_access(db, current_user, task_id)
-    if not await exam.editor_checks_allowed(db, current_user, task):
-        return {"diagnostics": [], "skipped": True, "off": True}
     if task.language == "web" or task.language in diagram_kinds:  # no compiler: the diagram / page editor shows problems itself
         return {"diagnostics": [], "skipped": True}
     types = set((await db.execute(select(TestCase.type).where(TestCase.task_id == task.id))).scalars().all())
@@ -74,15 +76,10 @@ class TaskHintIn(BaseModel):
 @router.post("/{task_id}/hint")
 async def task_hint(task_id: str, body: TaskHintIn, db: AsyncSession = Depends(get_db),
                     current_user: User = Depends(limits.limit_ai), lang: Lang = Depends(get_language)):
-    """A hint for the whole task (no tutor session needed). Under an assignment in "hints" mode these are
-    counted and limited; with the AI turned off there are none."""
+    """A hint for the whole task (no tutor session needed), within what the subject has taught so far."""
     task = await access.require_task_access(db, current_user, task_id)
     observability.set_context(task_id=task.id)
-    policy = await exam.ai_policy(db, current_user, task)
-    if policy["mode"] == "off":
-        raise HTTPException(status_code=403, detail="The AI tutor is turned off for this assignment")
-    if policy["mode"] == "hints" and policy["hints_left"] <= 0:
-        raise HTTPException(status_code=403, detail="No hints left for this task")
+    await curriculum.use_for_task(db, task)
     try:
         hint = await agent_service.get_hint(
             step_title=task.title, step_description=task.description, student_code=body.code,
@@ -92,22 +89,16 @@ async def task_hint(task_id: str, body: TaskHintIn, db: AsyncSession = Depends(g
         raise
     except Exception as e:
         raise HTTPException(status_code=502, detail="Could not get a hint") from e
-    after = await exam.ai_policy(db, current_user, task)
-    return {"hint": hint, "hints_left": after["hints_left"]}
+    return {"hint": hint, "hints_left": None}
 
 
 @router.post("/{task_id}/improve")
 async def task_improve(task_id: str, body: TaskHintIn, db: AsyncSession = Depends(get_db),
                        current_user: User = Depends(limits.limit_ai), lang: Lang = Depends(get_language)):
-    """AI suggestions for making a solution better — only once it passes every test. Unlimited in practice and in
-    assignments with the full tutor; limited per task in "hints" mode; none when the AI is off."""
+    """AI suggestions for making a solution better — only once it passes every test."""
     task = await access.require_task_access(db, current_user, task_id)
     observability.set_context(task_id=task.id)
-    policy = await exam.ai_policy(db, current_user, task)
-    if policy["mode"] == "off":
-        raise HTTPException(status_code=403, detail="The AI tutor is turned off for this assignment")
-    if policy["mode"] == "hints" and not policy["improve_left"]:
-        raise HTTPException(status_code=403, detail="No improvement suggestions left for this task")
+    await curriculum.use_for_task(db, task)
     _, results = await grading.run_task_tests(db, task, body.code, current_user)
     if not results or not all(r.passed for r in results):
         raise HTTPException(status_code=400, detail="Pass all tests first")
@@ -117,8 +108,7 @@ async def task_improve(task_id: str, body: TaskHintIn, db: AsyncSession = Depend
         raise
     except Exception as e:
         raise HTTPException(status_code=502, detail="Could not get suggestions") from e
-    after = await exam.ai_policy(db, current_user, task)
-    return {"suggestions": text, "improve_left": after["improve_left"]}
+    return {"suggestions": text, "improve_left": None}
 
 
 @router.get("/{task_id}", response_model=TaskOut)
@@ -151,19 +141,6 @@ async def get_task(
 # Step-by-step visualization of a visible example test
 # ---------------------------------------------------------------------------
 
-# In-process cache: the same test in the same language is only sent to the AI once.
-# The key includes a hash of everything the trace depends on, so editing the task/test invalidates it.
-_VIZ_CACHE: dict[tuple, list[dict]] = {}
-_VIZ_CACHE_MAX = 500
-
-
-def _viz_key(task: Task, tc: TestCase, lang: str) -> tuple:
-    h = hashlib.sha256(
-        "\x00".join([task.language, task.description, task.model_solution, tc.type, tc.test_code, tc.stdin, tc.expected_output]).encode()
-    ).hexdigest()
-    return (str(tc.id), lang, h)
-
-
 @router.post("/{task_id}/test-cases/{tc_id}/visualize", response_model=TestVisualizationOut)
 async def visualize_test_case(
     task_id: str,
@@ -172,6 +149,9 @@ async def visualize_test_case(
     current_user: User = Depends(get_current_user),
     lang: Lang = Depends(get_language),
 ):
+    """The step-by-step run of a visible example test: made once by the task's teacher and stored; every student sees
+    the same one — free, it doesn't count towards the daily AI allowance. Students never make one: until the teacher
+    has made it, the answer is 404 viz.notReady."""
     result = await db.execute(
         select(TestCase, Task)
         .join(Task, TestCase.task_id == Task.id)
@@ -183,29 +163,10 @@ async def visualize_test_case(
         raise HTTPException(status_code=404, detail="Test case not found")
     tc, task = row
     observability.set_context(task_id=task.id)
-    await exam.require_full_ai(db, current_user, task)
-
-    key = _viz_key(task, tc, lang)
-    frames = _VIZ_CACHE.get(key)
-    if frames is None:
-        await limits.ai_allowed(current_user)  # cached visualizations are free
-        try:
-            frames = await agent_service.visualize_test(
-                task_requirements=task.description,
-                model_solution=task.model_solution,
-                test_type=tc.type,
-                test_code=tc.test_code,
-                stdin=tc.stdin,
-                expected_output=tc.expected_output,
-                response_language=lang,
-                prog_language=task.language,
-            )
-        except agent_service.AIUnavailable:
-            raise
-        except Exception as e:
-            raise HTTPException(status_code=502, detail="Could not visualize the test") from e
-        if len(_VIZ_CACHE) >= _VIZ_CACHE_MAX:
-            _VIZ_CACHE.pop(next(iter(_VIZ_CACHE)))
-        _VIZ_CACHE[key] = frames
-
+    frames = await visualization.stored(db, task, tc, lang)
+    if frames is None:   # not made yet: only the task's teacher makes it (on their chosen key), then it is stored
+        if not await access.may_edit_task(db, current_user, task):
+            raise HTTPException(status_code=404, detail="viz.notReady")
+        await limits.ai_allowed_per_minute(current_user)
+        frames = await visualization.make(db, task, tc, lang, platform=False)
     return TestVisualizationOut(test_case_id=tc.id, frames=frames)

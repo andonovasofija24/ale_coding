@@ -1,6 +1,6 @@
 import uuid
-from datetime import datetime
-from sqlalchemy import String, Text, Boolean, Integer, ForeignKey, DateTime, Enum, LargeBinary
+from datetime import date, datetime
+from sqlalchemy import Date, String, Text, Boolean, Integer, ForeignKey, DateTime, Enum, LargeBinary, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 
@@ -16,16 +16,17 @@ class Task(Base):
     starter_code: Mapped[str] = mapped_column(Text, nullable=False, default="")
     model_solution: Mapped[str] = mapped_column(Text, nullable=False, default="")
     language: Mapped[str] = mapped_column(String(50), default="cpp")
-    # What the student hands in: "code" (editor + automatic tests), "document" (PDF/Word/picture, e.g. a diagram),
-    # "project" (a zip with several files, reviewed by staff) or "offline" (nothing: done elsewhere, staff enter points).
+    # Always "code": solved in the editor (code, SQL, web, DevOps files or a diagram) with automatic tests.
     kind: Mapped[str] = mapped_column(String(12), nullable=False, default="code")
     # The language title/description are written in, and translations: {"mk": {"title": ..., "description": ...}}
     content_lang: Mapped[str] = mapped_column(String(2), nullable=False, default="en")
     translations: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
-    # Grading criteria for staff: [{"id": "c1", "title": "Classes", "points": 4}, ...]
-    rubric: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
-    # Public tasks are in the practice collection; non-public ones are seen only through a course assignment.
+    # Public tasks are in the practice collection; a non-public one is a teacher's draft (only staff see it).
     is_public: Mapped[bool] = mapped_column(Boolean, default=True)
+    # The week of the subject's plan (1–12) the task belongs to; None = any time.
+    week: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # the teacher's instructions for the visualizations (what to show and stress), e.g. "follow the pointer i"
+    viz_note: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
     # The subject (предмет) the task belongs to; None = not sorted yet.
     subject_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("subjects.id", ondelete="SET NULL"), nullable=True)
     # An AI practice task made for one student (with their own AI key): only they see it; it is not in the bank.
@@ -35,18 +36,6 @@ class Task(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
     test_cases: Mapped[list["TestCase"]] = relationship("TestCase", back_populates="task", cascade="all, delete-orphan", order_by="TestCase.order")
-
-
-class TaskFile(Base):
-    """The teacher's reference solution for a document/project task (a file). Only staff ever see it."""
-    __tablename__ = "task_files"
-
-    task_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("tasks.id", ondelete="CASCADE"), primary_key=True)
-    name: Mapped[str] = mapped_column(String(255), nullable=False)
-    content_type: Mapped[str] = mapped_column(String(100), nullable=False)
-    size: Mapped[int] = mapped_column(Integer, nullable=False)
-    data: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
-    uploaded_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
 
 class TestCase(Base):
@@ -60,6 +49,8 @@ class TestCase(Base):
     expected_output: Mapped[str] = mapped_column(Text, nullable=False)
     is_hidden: Mapped[bool] = mapped_column(Boolean, default=False)
     order: Mapped[int] = mapped_column(Integer, default=0)
+    # the teacher's extra instructions for this example's visualization (on top of the task's viz_note)
+    viz_note: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
 
     task: Mapped["Task"] = relationship("Task", back_populates="test_cases")
 
@@ -80,7 +71,8 @@ class DiagramUpload(Base):
 
 
 class Subject(Base):
-    """A FINKI subject (предмет), e.g. Структурно програмирање. Tasks, courses and AI practice are grouped by it."""
+    """A FINKI subject (предмет), e.g. Структурно програмирање. Its practice tasks, its weekly plan (what is taught
+    when) and the students' AI practice are grouped by it."""
     __tablename__ = "subjects"
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -95,3 +87,45 @@ class Subject(Base):
     color: Mapped[str] = mapped_column(String(9), default="#2747C9")
     description: Mapped[str] = mapped_column(Text, default="")
     position: Mapped[int] = mapped_column(Integer, default=0)
+    # The semester's first day: with it, the week of the plan is known from the date (week 1 = the first 7 days).
+    start_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    # The teachers' "we are at week N" when the class is ahead of / behind the calendar; None = from the date.
+    week_override: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+
+class SubjectTeacher(Base):
+    """A teacher who teaches a subject (they choose it themselves): they post its practice tasks and keep its plan."""
+    __tablename__ = "subject_teachers"
+
+    subject_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("subjects.id", ondelete="CASCADE"), primary_key=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
+class SubjectWeek(Base):
+    """One week of a subject's plan (a semester has 12): what is taught that week. The AI tutor guides the first
+    solution with what was taught up to now; later material only as another solution."""
+    __tablename__ = "subject_weeks"
+    __table_args__ = (UniqueConstraint("subject_id", "week", name="uq_subject_week"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    subject_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("subjects.id", ondelete="CASCADE"), nullable=False, index=True)
+    week: Mapped[int] = mapped_column(Integer, nullable=False)          # 1..12
+    title: Mapped[str] = mapped_column(String(200), default="")         # e.g. "Низи"
+    topics: Mapped[str] = mapped_column(Text, default="")               # one per line: "еднодимензионални низи", …
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class TestVisualization(Base):
+    """The step-by-step visualization of one visible example test, made once (when the task is posted) and shown
+    the same to every student. `digest` covers everything the trace depends on: an edited task makes a new one."""
+    __tablename__ = "test_visualizations"
+    __table_args__ = (UniqueConstraint("test_case_id", "lang", name="uq_test_viz_lang"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    test_case_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("test_cases.id", ondelete="CASCADE"), nullable=False, index=True)
+    lang: Mapped[str] = mapped_column(String(2), nullable=False)
+    digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    frames: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)

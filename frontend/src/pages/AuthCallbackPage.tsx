@@ -21,7 +21,7 @@ export default function AuthCallbackPage() {
       return
     }
     loginWithToken(token)
-      .then(() => navigate('/courses', { replace: true }))
+      .then(() => navigate('/', { replace: true }))
       .catch(() => navigate('/login?sso_error=token', { replace: true }))
   }, [loginWithToken, navigate])
 

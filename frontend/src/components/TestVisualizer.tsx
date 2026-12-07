@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { ChevronLeft, ChevronRight, Eye, Loader2, X, AlertTriangle, RotateCcw, HelpCircle, Lightbulb, Crosshair } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Eye, Loader2, X, AlertTriangle, RotateCcw, HelpCircle, Lightbulb, Crosshair, CornerDownRight, Check } from 'lucide-react'
 import { tasksApi } from '../services/api'
 import { useLanguage } from '../i18n/LanguageContext'
-import { TestCase, TestVisualization, VizStructure } from '../types'
+import { TestCase, TestVisualization, VizFrame, VizNode, VizPointer, VizStructure } from '../types'
 import ResultTable from './ResultTable'
 
 interface Props {
@@ -119,6 +119,9 @@ export default function TestVisualizer({ taskId, testCase, testNumber, onClose, 
 
             {/* Right: state after this frame */}
             <div className="bg-surface p-5 space-y-4">
+              {frame.phase && (
+                <p className="inline-flex items-center gap-1.5 rounded-full bg-ink text-white text-[12px] font-bold px-2.5 py-0.5">{frame.phase}</p>
+              )}
               <div className="rounded-lg bg-marker-soft border border-marker/50 px-3.5 py-2.5 text-[14.5px] text-ink leading-relaxed">
                 {frame.explanation}
               </div>
@@ -141,6 +144,8 @@ export default function TestVisualizer({ taskId, testCase, testNumber, onClose, 
                   <span><b>{t('viz.exception')}</b> {frame.exception}</span>
                 </div>
               )}
+
+              <FrameContext frame={frame} prev={prev} />
 
               {frame.structures.length > 0 && (
                 <div>
@@ -293,6 +298,7 @@ function StructureBody({ s, before, focus = false, focusIndex = -1, focusField =
                 <span className={`text-[10px] mt-0.5 ${i === fi ? 'text-cobalt font-bold' : 'text-ink-faint'}`}>
                   {i === fi ? '▲' : s.kind === 'queue' ? (i === 0 ? t('viz.front') : i === s.items.length - 1 ? t('viz.back') : '') : i}
                 </span>
+                <Pointers pointers={s.pointers} index={i} />
               </div>
             ))}
           </div>
@@ -334,6 +340,92 @@ function StructureBody({ s, before, focus = false, focusIndex = -1, focusField =
     )
   }
 
+  if (s.kind === 'linked') {
+    return (
+      <div>
+        {label}
+        {s.items.length === 0 ? <div className="h-9 px-3 border-2 border-dashed border-line rounded flex items-center text-[11px] text-ink-faint">null</div> : (
+          <div className="flex items-start flex-wrap gap-y-3">
+            {s.items.map((v, i) => (
+              <div key={i} className="flex items-start">
+                <div className="flex flex-col items-center">
+                  <div className={`flex h-9 border-2 rounded overflow-hidden font-mono text-sm ${cellClass(s.highlight.includes(i), i === fi)}`}>
+                    <span className="px-2.5 flex items-center">{v}</span>
+                    <span className="w-4 border-l-2 border-inherit bg-black/5" aria-hidden />
+                  </div>
+                  <Pointers pointers={s.pointers} index={i} />
+                </div>
+                <span className="h-9 flex items-center px-1 text-ink-muted" aria-hidden>→</span>
+              </div>
+            ))}
+            <span className="h-9 flex items-center font-mono text-[11px] text-ink-faint">null</span>
+          </div>
+        )}
+      </div>
+    )
+  }
+
+  if (s.kind === 'matrix') {
+    const hit = (r: number, c: number) => (s.cells ?? []).some(([a, b]) => a === r && b === c)
+    const cols = Math.max(0, ...s.rows.map((r) => r.length))
+    return (
+      <div className="min-w-0 max-w-full overflow-x-auto">
+        {label}
+        <table className="font-mono text-sm border-separate border-spacing-0">
+          <thead><tr><th />{Array.from({ length: cols }, (_, c) => <th key={c} className="text-[10px] font-normal text-ink-faint px-1">{c}</th>)}</tr></thead>
+          <tbody>
+            {s.rows.map((row, r) => (
+              <tr key={r}>
+                <th className={`text-[10px] font-normal pr-1.5 text-right ${r === fi ? 'text-cobalt font-bold' : 'text-ink-faint'}`}>{r === fi ? '▶' : r}</th>
+                {row.map((v, c) => (
+                  <td key={c} className={`min-w-[2.25rem] h-9 px-2 border-2 -ml-px -mt-px text-center ${cellClass(hit(r, c), r === fi && hit(r, c))} ${
+                    !hit(r, c) && r === fi ? 'bg-cobalt-soft/50' : ''}`}>{v}</td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    )
+  }
+
+  if (s.kind === 'map') {
+    const entries = s.entries ?? []
+    const old = new Map((before?.entries ?? []).map((e) => [e.key, e.value]))
+    return (
+      <div className="rounded-lg border-2 border-line bg-surface min-w-[9rem] overflow-hidden">
+        <div className="px-3 py-1 border-b-2 border-line text-xs font-mono bg-paper/70">
+          <span className="text-obj">{s.type || 'map'}</span> {s.name}
+        </div>
+        {entries.length === 0 ? <p className="px-3 py-2 text-[11px] text-ink-faint">{t('viz.empty')}</p> : (
+          <table className="text-xs font-mono w-full">
+            <tbody>
+              {entries.map((e, i) => {
+                const on = s.highlight.includes(i) || i === fi
+                const isNew = before && !old.has(e.key)
+                return (
+                  <tr key={e.key} className={on ? 'bg-marker' : isNew ? 'bg-ok/10' : ''}>
+                    <td className="px-3 py-1 font-bold border-r border-line-soft">{e.key}</td>
+                    <td className="px-3 py-1">{e.value}{was(e.value, old.get(e.key))}{isNew && <span className="ml-1.5 text-[10px] text-ok font-sans font-bold">{t('viz.new')}</span>}</td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        )}
+      </div>
+    )
+  }
+
+  if (s.kind === 'tree') {
+    return (
+      <div className="min-w-0 max-w-full overflow-x-auto">
+        {label}
+        <TreeView nodes={s.nodes ?? []} marked={s.marked ?? []} />
+      </div>
+    )
+  }
+
   // value
   return (
     <div>
@@ -344,5 +436,131 @@ function StructureBody({ s, before, focus = false, focusIndex = -1, focusField =
         {was(s.value, before?.value)}
       </div>
     </div>
+  )
+}
+
+/** Index variables under the cell they point to (i, j, lo, hi…). */
+function Pointers({ pointers, index }: { pointers?: VizPointer[]; index: number }) {
+  const here = (pointers ?? []).filter((p) => p.index === index)
+  if (!here.length) return null
+  return (
+    <span className="mt-0.5 flex flex-col items-center">
+      <span className="text-cobalt text-[10px] leading-none" aria-hidden>↑</span>
+      <span className="font-mono text-[11px] font-bold text-cobalt leading-tight">{here.map((p) => p.name).join(',')}</span>
+    </span>
+  )
+}
+
+/** The moment's context: the condition just evaluated, the call stack, and the simple variables (changed ones marked). */
+function FrameContext({ frame, prev }: { frame: VizFrame; prev?: VizFrame }) {
+  const { t } = useLanguage()
+  const vars = frame.variables ?? []
+  const calls = frame.calls ?? []
+  if (!vars.length && !calls.length && !frame.condition) return null
+  const before = new Map((prev?.variables ?? []).map((v) => [v.name, v.value]))
+  return (
+    <div className="space-y-3">
+      {frame.condition && (
+        <div className={`flex items-center gap-2 rounded-lg border-2 px-3 py-1.5 font-mono text-[13px] ${
+          frame.condition.value ? 'border-ok/40 bg-ok/10' : 'border-bad/30 bg-bad-soft'}`}>
+          <span className="text-[11px] font-sans font-bold text-ink-muted">{t('viz.condition')}</span>
+          <span className="flex-1 min-w-0 truncate">{frame.condition.expr}</span>
+          <span className={`inline-flex items-center gap-1 rounded px-1.5 text-[12px] font-bold ${frame.condition.value ? 'bg-ok text-white' : 'bg-bad text-white'}`}>
+            {frame.condition.value ? <Check size={12} /> : <X size={12} />} {frame.condition.value ? 'true' : 'false'}
+          </span>
+        </div>
+      )}
+      {calls.length > 0 && (
+        <div>
+          <p className="panel-title mb-1.5">{t('viz.calls')}</p>
+          <ol className="space-y-1">
+            {calls.map((c, i) => (
+              <li key={i} style={{ marginLeft: `${i * 14}px` }}
+                className={`flex items-center gap-1.5 font-mono text-[12.5px] ${i === calls.length - 1 ? 'font-bold text-ink' : 'text-ink-muted'}`}>
+                {i > 0 && <CornerDownRight size={12} className="text-ink-faint" />}
+                <span className={`rounded px-1.5 py-0.5 ${i === calls.length - 1 ? 'bg-marker' : 'bg-paper border border-line-soft'}`}>{c}</span>
+              </li>
+            ))}
+          </ol>
+        </div>
+      )}
+      {vars.length > 0 && (
+        <div>
+          <p className="panel-title mb-1.5">{t('viz.variables')}</p>
+          <div className="flex flex-wrap gap-1.5">
+            {vars.map((v) => {
+              const old = before.get(v.name)
+              const changed = v.changed || (old !== undefined && old !== v.value)
+              return (
+                <span key={v.name} className={`inline-flex items-baseline gap-1.5 rounded-md border-2 px-2 py-0.5 font-mono text-[12.5px] ${
+                  changed ? 'border-ink bg-marker' : 'border-line bg-surface'}`}>
+                  <span className="text-ink-muted">{v.name}</span>
+                  <span className="font-bold">{v.value}</span>
+                  {changed && old !== undefined && old !== v.value && <span className="text-[10px] text-ink-faint line-through" title={t('viz.was')}>{old}</span>}
+                </span>
+              )
+            })}
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** A tree laid out by depth: each node over its children (binary trees keep left / right sides). Marked nodes are
+ *  highlighted. Drawn as SVG so the edges line up. */
+function TreeView({ nodes, marked }: { nodes: VizNode[]; marked: string[] }) {
+  const { t } = useLanguage()
+  if (!nodes.length) return <div className="h-9 px-3 border-2 border-dashed border-line rounded flex items-center text-[11px] text-ink-faint">{t('viz.empty')}</div>
+  const ids = new Set(nodes.map((n) => n.id))
+  const kids = new Map<string, VizNode[]>()
+  for (const n of nodes) {
+    const p = n.parent && ids.has(n.parent) ? n.parent : ''
+    kids.set(p, [...(kids.get(p) ?? []), n])
+  }
+  for (const [k, list] of kids) kids.set(k, [...list].sort((a, b) => (a.side === 'R' ? 1 : 0) - (b.side === 'R' ? 1 : 0)))
+  const pos = new Map<string, { x: number; y: number }>()
+  let col = 0
+  const seen = new Set<string>()
+  // binary nodes (children marked L / R): in-order — left subtree, the node, right subtree (a BST reads left to
+  // right); other nodes: leaves take the next column, a parent sits over the middle of its children
+  const place = (n: VizNode, depth: number) => {
+    if (seen.has(n.id)) return
+    seen.add(n.id)
+    const ch = kids.get(n.id) ?? []
+    if (ch.length && ch.length <= 2 && ch.every((c) => c.side === 'L' || c.side === 'R')) {
+      ch.filter((c) => c.side === 'L').forEach((c) => place(c, depth + 1))
+      pos.set(n.id, { x: col++, y: depth })
+      ch.filter((c) => c.side === 'R').forEach((c) => place(c, depth + 1))
+      return
+    }
+    if (!ch.length) { pos.set(n.id, { x: col++, y: depth }); return }
+    ch.forEach((c) => place(c, depth + 1))
+    const xs = ch.map((c) => pos.get(c.id)?.x).filter((v): v is number => v !== undefined)
+    pos.set(n.id, { x: (Math.min(...xs) + Math.max(...xs)) / 2, y: depth })
+  }
+  for (const r of kids.get('') ?? []) place(r, 0)
+  const W = 52, H = 58, R = 17
+  const maxX = Math.max(...[...pos.values()].map((p) => p.x)), maxY = Math.max(...[...pos.values()].map((p) => p.y))
+  const at = (id: string) => { const p = pos.get(id)!; return { cx: p.x * W + W / 2, cy: p.y * H + R + 3 } }
+  return (
+    <svg width={(maxX + 1) * W} height={(maxY + 1) * H} className="block" role="img" aria-label={nodes.map((n) => n.label).join(', ')}>
+      {nodes.filter((n) => n.parent && pos.has(n.parent) && pos.has(n.id)).map((n) => {
+        const a = at(n.parent), b = at(n.id)
+        return <line key={`e-${n.id}`} x1={a.cx} y1={a.cy} x2={b.cx} y2={b.cy} stroke="currentColor" strokeWidth={2} className="text-line" />
+      })}
+      {nodes.filter((n) => pos.has(n.id)).map((n) => {
+        const { cx, cy } = at(n.id)
+        const on = marked.includes(n.id)
+        return (
+          <g key={n.id}>
+            <circle cx={cx} cy={cy} r={R} strokeWidth={2} className={on ? 'fill-marker stroke-ink' : 'fill-surface stroke-line'} />
+            <text x={cx} y={cy} textAnchor="middle" dominantBaseline="central" className={`font-mono text-[12px] ${on ? 'font-bold' : ''} fill-ink`}>
+              {n.label.length > 5 ? n.label.slice(0, 4) + '…' : n.label}
+            </text>
+          </g>
+        )
+      })}
+    </svg>
   )
 }

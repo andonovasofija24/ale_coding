@@ -6,7 +6,7 @@ import {
 } from 'lucide-react'
 import { useAuth } from '../contexts/AuthContext'
 import { useLanguage } from '../i18n/LanguageContext'
-import { mainTour, markTourDone, tourDone, TOURS, TourStep } from '../lib/tours'
+import { isNewcomer, mainTour, markTourDone, OFFER_KEY, START_KEY, takeFlag, tourDone, TOURS, TourStep } from '../lib/tours'
 
 const ICONS: Record<string, typeof Compass> = {
   sparkles: Sparkles, cap: GraduationCap, key: KeyRound, library: Library, user: User, id: IdCard, languages: Languages,
@@ -54,23 +54,31 @@ export function TourProvider({ children }: { children: ReactNode }) {
 
   const setPageTour = useCallback((id: string | null, auto = false) => {
     pageTour.current = id
-    if (auto && id && user && !tour && !window.location.pathname.startsWith('/lti') && !tourDone(id, user.id) && tourDone(mainTour(user.role), user.id)) {
+    // a page's own tour starts by itself only for someone who has just signed up (and not seen it yet)
+    if (auto && id && user && !tour && isNewcomer(user.id) && !tourDone(id, user.id) && tourDone(mainTour(user.role), user.id)) {
       setTimeout(() => { setTour((cur) => cur ?? id); setStep(0) }, 900)
     }
   }, [user, tour])
 
-  // the main tour of the role, the first time someone signs in (not over the courses.finki landing page)
+  // Right after signing up (and filling in the profile): the main tour of the role starts by itself.
+  // After any other sign-in: only an offer — the person decides.
+  const [offer, setOffer] = useState(false)
   useEffect(() => {
-    if (user && !tourDone(mainTour(user.role), user.id) && !pathname.startsWith('/lti')) {
+    if (!user || !user.profile_complete || pathname === '/welcome') return
+    if (takeFlag(START_KEY)) {
       const id = setTimeout(() => setTour((cur) => cur ?? mainTour(user.role)), 700)
       return () => clearTimeout(id)
     }
-  }, [user, pathname.startsWith('/lti')]) // eslint-disable-line react-hooks/exhaustive-deps
+    if (takeFlag(OFFER_KEY)) setOffer(true)
+  }, [user, pathname]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const steps = tour ? TOURS[tour] ?? [] : []
   return (
     <Ctx.Provider value={{ start, setPageTour, running: !!tour }}>
       {children}
+      {offer && !tour && user && (
+        <TourOffer onStart={() => { setOffer(false); setTour(mainTour(user.role)); setStep(0) }} onClose={() => setOffer(false)} />
+      )}
       {tour && steps[step] && (
         <TourStepView key={`${tour}-${step}`} step={steps[step]} n={step} total={steps.length}
           onBack={() => setStep((s) => Math.max(0, s - 1))}
@@ -171,6 +179,27 @@ function TourStepView({ step, n, total, onBack, onNext, onSkip }: {
           {n === 0 && !last && <button className="btn-ghost btn-sm" onClick={onSkip}>{t('tour.skip')}</button>}
           <button className="btn-primary btn-sm" onClick={onNext} autoFocus>{last ? t('tour.finish') : t('tour.next')}</button>
         </div>
+      </div>
+    </div>
+  )
+}
+
+/** After signing in: "Shall I show you around?" — a small card in the corner; nothing starts without a yes. */
+function TourOffer({ onStart, onClose }: { onStart: () => void; onClose: () => void }) {
+  const { t } = useLanguage()
+  return (
+    <div role="dialog" aria-label={t('tour.offerTitle')} className="fixed z-[60] bottom-4 right-4 left-4 sm:left-auto sm:w-[22rem] card-stamp p-4 home-rise">
+      <div className="flex items-start gap-3">
+        <span className="w-9 h-9 shrink-0 rounded-full bg-marker border-2 border-ink inline-flex items-center justify-center"><Compass size={17} /></span>
+        <div className="min-w-0 flex-1">
+          <p className="font-extrabold">{t('tour.offerTitle')}</p>
+          <p className="mt-0.5 text-[13px] text-ink-muted">{t('tour.offerText')}</p>
+          <div className="mt-3 flex gap-2">
+            <button className="btn-primary btn-sm" onClick={onStart}>{t('tour.offerYes')}</button>
+            <button className="btn-ghost btn-sm" onClick={onClose}>{t('tour.offerNo')}</button>
+          </div>
+        </div>
+        <button className="btn-ghost btn-sm px-1.5 -mr-1 -mt-1" onClick={onClose} aria-label={t('tour.offerNo')}><X size={15} /></button>
       </div>
     </div>
   )

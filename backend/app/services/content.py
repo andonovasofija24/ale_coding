@@ -2,7 +2,6 @@
 translation in task.translations, falling back to the original when there is no translation."""
 from app.models.task import Task
 
-TASK_KINDS = ("code", "document", "project", "offline")
 CONTENT_LANGS = ("mk", "en")
 
 

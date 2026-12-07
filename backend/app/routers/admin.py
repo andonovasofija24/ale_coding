@@ -2,26 +2,28 @@ import uuid
 from typing import Optional
 from dataclasses import asdict
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, delete, func
 from sqlalchemy.orm import selectinload
 
 from app.database import get_db
-from app.models.task import Subject, Task, TaskFile, TestCase
+from app.models.task import Subject, Task, TestCase
 from app.models.session import Session, SessionStep, StepAttempt
 from app.models.user import User
 from app.schemas.task import (
     TaskCreate, TaskUpdate, TaskAdminOut, TaskListItem, TestCaseCreate, TestCaseOut,
     ImportPreviewOut, ImportQuestionPreview, ImportSkipped, ImportCommitIn, ImportCommitOut,
-    RunPreviewIn, RunPreviewOut, RunPreviewResult, SuggestTestsIn, TranslateIn,
+    RunPreviewIn, RunPreviewOut, RunPreviewResult, SuggestTestsIn, TaskDraftIn, TranslateIn, VisualizeTestIn,
 )
 from app.core.language import Lang
-from app.services import agent_service, code_runner_client, content, diagrams, uploads
+from app.services import agent_service, code_runner_client, content, curriculum, diagrams, limits, practice, visualization, viz_html
 from app.services.coderunner_import import parse_moodle_xml, CoderunnerImportError, MAX_BYTES
+from app.core import access
 from app.core.access import get_current_staff
 
-# Task authoring (the task bank): assistants, professors and admins.
+# Task authoring (the task bank): teachers (in the subjects they teach) and admins. A posted (public) task's example
+# tests get their visualizations made right away (services/visualization.py).
 router = APIRouter(prefix="/admin", tags=["admin"])
 
 
@@ -49,11 +51,23 @@ async def _subject(db: AsyncSession, subject_id):
     return sid
 
 
+async def _may_edit(db: AsyncSession, user: User, task: Task) -> None:
+    """The admin, the task's author, or a teacher of its subject."""
+    if not await access.may_edit_task(db, user, task):
+        raise HTTPException(status_code=403, detail="task.notYours")
+
+
+async def _task_for_edit(db: AsyncSession, user: User, task_id) -> Task:
+    task = (await db.execute(select(Task).where(Task.id == task_id))).scalar_one_or_none()
+    if task is None:
+        raise HTTPException(status_code=404, detail="Task not found")
+    await _may_edit(db, user, task)
+    return task
+
+
 async def _admin_out(db: AsyncSession, task_id) -> TaskAdminOut:
     task = (await db.execute(select(Task).options(selectinload(Task.test_cases)).where(Task.id == task_id))).scalar_one()
     out = TaskAdminOut.model_validate(task)
-    ref = (await db.execute(select(TaskFile.name, TaskFile.size, TaskFile.content_type).where(TaskFile.task_id == task.id))).first()
-    out.reference_file = {"name": ref[0], "size": ref[1], "content_type": ref[2]} if ref else None
     return out
 
 
@@ -66,6 +80,9 @@ async def create_task(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_staff),
 ):
+    subject_id = await _subject(db, data.subject_id)
+    if subject_id is not None:
+        await access.require_teaches(db, current_user, subject_id)
     task = Task(
         title=data.title,
         description=data.description,
@@ -73,12 +90,13 @@ async def create_task(
         model_solution=data.model_solution,
         language=data.language,
         is_public=data.is_public and data.kind == "code",  # only code tasks are in the practice collection
-        subject_id=await _subject(db, data.subject_id),
+        subject_id=subject_id,
+        week=data.week,
+        viz_note=data.viz_note.strip(),
         created_by=current_user.id,
         kind=data.kind,
         content_lang=data.content_lang,
         translations={k: v.model_dump() for k, v in data.translations.items() if v.title or v.description},
-        rubric=[r.model_dump() for r in data.rubric],
     )
     db.add(task)
     await db.flush()
@@ -96,6 +114,8 @@ async def create_task(
         db.add(test_case)
 
     await db.commit()
+    if task.is_public:
+        visualization.prepare_in_background(task.id)
     return await _admin_out(db, task.id)
 
 
@@ -116,7 +136,7 @@ async def update_task(
     task_id: str,
     data: TaskUpdate,
     db: AsyncSession = Depends(get_db),
-    _: User = Depends(get_current_staff),
+    current_user: User = Depends(get_current_staff),
 ):
     result = await db.execute(
         select(Task).options(selectinload(Task.test_cases)).where(Task.id == task_id)
@@ -124,10 +144,15 @@ async def update_task(
     task = result.scalar_one_or_none()
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
+    await _may_edit(db, current_user, task)
 
     values = data.model_dump(exclude_none=True)
     if "subject_id" in values:
         values["subject_id"] = await _subject(db, values["subject_id"] or None)
+        if values["subject_id"] is not None and values["subject_id"] != task.subject_id:
+            await access.require_teaches(db, current_user, values["subject_id"])
+    if "week" in values:
+        values["week"] = values["week"] or None
     if "translations" in values:
         values["translations"] = {k: v for k, v in values["translations"].items() if v.get("title") or v.get("description")}
     for field, val in values.items():
@@ -135,12 +160,15 @@ async def update_task(
     if task.kind != "code":
         task.is_public = False
     await db.commit()
+    if task.is_public:
+        visualization.prepare_in_background(task.id)
     return await _admin_out(db, task.id)
 
 
 @router.post("/tasks/translate")
 async def translate(body: TranslateIn, _: User = Depends(get_current_staff)):
     """A draft translation (MK <-> EN) of a task's title and description, for the author to check and save."""
+    agent_service.uncounted()   # a teacher preparing a task: not counted in the daily allowance
     if body.source == body.target:
         raise HTTPException(status_code=422, detail="Choose another language")
     if not (body.title.strip() or body.description.strip()):
@@ -153,17 +181,52 @@ async def translate(body: TranslateIn, _: User = Depends(get_current_staff)):
         raise HTTPException(status_code=502, detail="Could not translate") from e
 
 
+@router.post("/tasks/ai-draft")
+async def ai_draft(body: TaskDraftIn, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_staff)):
+    """From the teacher's short instructions the AI writes the task: title, description, starter code and a model
+    solution (and the other language's title and description). Within the subject's material up to the chosen week.
+    Nothing is saved — it fills the form. A teacher preparing a task: not counted in the daily allowance."""
+    await limits.ai_allowed_per_minute(user)
+    agent_service.uncounted()
+    subject_name = ""
+    if body.subject_id:
+        s = await db.get(Subject, body.subject_id)
+        if s is None:
+            raise HTTPException(status_code=404, detail="Subject not found")
+        await access.require_teaches(db, user, s.id)
+        subject_name = s.name
+        curriculum.use(await curriculum.note_for(db, s, body.week))
+    style = body.style or practice.task_kind(body.language)
+    try:
+        draft = await agent_service.draft_task(body.instructions, body.language, style, body.level, subject_name, body.lang)
+    except agent_service.AIUnavailable:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=502, detail="ai.draftFailed") from e
+    out = {**draft, "style": style, "translation": None}
+    if body.translate and draft["description"]:
+        other = "en" if body.lang == "mk" else "mk"
+        try:
+            out["translation"] = {"lang": other, **await agent_service.translate_task(draft["title"], draft["description"], body.lang, other)}
+        except Exception:
+            pass   # the teacher can translate later
+    return out
+
+
 @router.post("/tasks/suggest-tests")
 async def suggest_tests(body: SuggestTestsIn, _: User = Depends(get_current_staff)):
     """AI drafts new tests from the description and the model solution. Each draft is run on the model solution
     right away: its expected output is what the solution really prints, and a test the solution fails is marked,
     so the author only keeps tests that are right. Nothing is saved here."""
+    agent_service.uncounted()
     if not body.description.strip():
         raise HTTPException(status_code=422, detail="Write the task description first")
-    kind = "program" if body.test_cases and all(t.type == "stdin_stdout" for t in body.test_cases) else "function"
+    kind = body.style or ("program" if body.test_cases and all(t.type == "stdin_stdout" for t in body.test_cases)
+                          else practice.task_kind(body.language) if not body.test_cases else "function")
     try:
         drafts = await agent_service.suggest_tests(body.description, body.language, body.model_solution,
-                                                   [t.model_dump() for t in body.test_cases], kind, body.count)
+                                                   [t.model_dump() for t in body.test_cases], kind, body.count,
+                                                   instructions=body.instructions)
     except agent_service.AIUnavailable:
         raise
     except Exception as e:
@@ -188,47 +251,93 @@ async def suggest_tests(body: SuggestTestsIn, _: User = Depends(get_current_staf
     return {"tests": drafts}
 
 
-@router.put("/tasks/{task_id}/reference")
-async def upload_reference(task_id: str, file: UploadFile = File(...), db: AsyncSession = Depends(get_db),
-                           _: User = Depends(get_current_staff)):
-    """The teacher's own solution of a document / project task (a file), shown only to staff while grading."""
-    task = (await db.execute(select(Task).where(Task.id == task_id))).scalar_one_or_none()
+# ---------------------------------------------------------------------------
+# Visualizations of a posted task: how many are made, and "make them now" (on the key the teacher chose)
+# ---------------------------------------------------------------------------
+
+async def _editable(db: AsyncSession, user: User, task_id: str) -> Task:
+    task = await db.get(Task, uuid.UUID(str(task_id)))
     if task is None:
         raise HTTPException(status_code=404, detail="Task not found")
-    data, kind = await uploads.read_checked(file, "project" if task.kind == "project" else "document")
-    ref = (await db.execute(select(TaskFile).where(TaskFile.task_id == task.id))).scalar_one_or_none()
-    if ref is None:
-        ref = TaskFile(task_id=task.id)
-        db.add(ref)
-    ref.name, ref.content_type, ref.size, ref.data = uploads.safe_name(file.filename), kind, len(data), data
+    await _may_edit(db, user, task)
+    return task
+
+
+@router.get("/tasks/{task_id}/visualizations")
+async def visualizations_status(task_id: str, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_staff)):
+    task = await _editable(db, user, task_id)
+    return {**await visualization.status(db, task), "public": bool(task.is_public)}
+
+
+@router.post("/tasks/{task_id}/visualizations")
+async def make_visualizations(task_id: str, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_staff)):
+    """The teacher makes the visualizations of the example tests — once; they are stored and every student sees the
+    same ones (also for a draft, to see it before posting; the missing ones are also made when the task is posted).
+    On the teacher's chosen key; never counted in the daily allowance."""
+    task = await _editable(db, user, task_id)
+    await limits.ai_allowed_per_minute(user)
     await db.commit()
-    return {"name": ref.name, "size": ref.size, "content_type": ref.content_type}
+    await visualization.prepare_task(task.id, drafts=True)
+    db.expire_all()
+    await db.refresh(task)   # made in another session: read it again (async)
+    out = await visualization.status(db, task)
+    if out["made"] < out["total"]:
+        raise HTTPException(status_code=502, detail="viz.makeFailed")
+    return {**out, "public": bool(task.is_public)}
 
 
-@router.delete("/tasks/{task_id}/reference", status_code=204)
-async def delete_reference(task_id: str, db: AsyncSession = Depends(get_db), _: User = Depends(get_current_staff)):
-    await db.execute(delete(TaskFile).where(TaskFile.task_id == task_id))
-    await db.commit()
+@router.post("/tasks/{task_id}/test-cases/{tc_id}/visualize")
+async def visualize_test_now(task_id: str, tc_id: str, body: Optional[VisualizeTestIn] = None,
+                             db: AsyncSession = Depends(get_db), user: User = Depends(get_current_staff)):
+    """The teacher (re)makes one example test's visualization, in both languages, following the task's instructions
+    for the visualizations and this example's own (`note`: e.g. something forgotten; kept with the test) — it
+    replaces the stored one, and that is what students see. Before or after publishing. On the teacher's chosen key;
+    never counted in the daily allowance."""
+    task = await _editable(db, user, task_id)
+    tc = await db.get(TestCase, uuid.UUID(str(tc_id)))
+    if tc is None or tc.task_id != task.id or tc.is_hidden or tc.type == "diagram":
+        raise HTTPException(status_code=404, detail="Test case not found")
+    if body is not None and body.note is not None:
+        tc.viz_note = body.note.strip()
+        await db.commit()
+    await limits.ai_allowed_per_minute(user)
+    made = {}
+    for lang in visualization.LANGS:
+        try:
+            await visualization.make(db, task, tc, lang, platform=False, force=True)
+            made[lang] = True
+        except Exception:
+            made[lang] = False
+    if not all(made.values()):
+        raise HTTPException(status_code=502, detail="viz.makeFailed")
+    return {"test_case_id": str(tc.id), "made": made}
 
 
-@router.get("/tasks/{task_id}/reference")
-async def download_reference(task_id: str, db: AsyncSession = Depends(get_db), _: User = Depends(get_current_staff)):
-    ref = (await db.execute(select(TaskFile).where(TaskFile.task_id == task_id))).scalar_one_or_none()
-    if ref is None:
-        raise HTTPException(status_code=404, detail="Not found")
-    return uploads.file_response(ref.data, ref.content_type, ref.name)
+@router.get("/tasks/{task_id}/test-cases/{tc_id}/visualization.html")
+async def visualization_html(task_id: str, tc_id: str, lang: str = "mk", db: AsyncSession = Depends(get_db),
+                             user: User = Depends(get_current_staff)):
+    """A stored visualization as one self-contained HTML file (it opens in any browser, without ALE)."""
+    task = await _editable(db, user, task_id)
+    tc = await db.get(TestCase, uuid.UUID(str(tc_id)))
+    if tc is None or tc.task_id != task.id or tc.is_hidden:
+        raise HTTPException(status_code=404, detail="Test case not found")
+    lang = "en" if lang == "en" else "mk"
+    frames = await visualization.stored(db, task, tc, lang)
+    if frames is None:
+        raise HTTPException(status_code=404, detail="viz.notReady")
+    n = next((t["n"] for t in (await visualization.status(db, task))["tests"] if t["id"] == str(tc.id)), 1)
+    html = viz_html.render(task.title, n, tc, frames, lang)
+    name = f"visualization-{n}-{lang}.html"
+    return Response(html, media_type="text/html; charset=utf-8", headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
 @router.delete("/tasks/{task_id}", status_code=204)
 async def delete_task(
     task_id: str,
     db: AsyncSession = Depends(get_db),
-    _: User = Depends(get_current_staff),
+    current_user: User = Depends(get_current_staff),
 ):
-    result = await db.execute(select(Task).where(Task.id == task_id))
-    task = result.scalar_one_or_none()
-    if not task:
-        raise HTTPException(status_code=404, detail="Task not found")
+    task = await _task_for_edit(db, current_user, task_id)
     # Students' sessions on this task go with it (attempts -> steps -> sessions, in FK order).
     session_ids = select(Session.id).where(Session.task_id == task.id)
     await db.execute(delete(StepAttempt).where(StepAttempt.session_id.in_(session_ids)))
@@ -256,11 +365,9 @@ async def add_test_case(
     task_id: str,
     data: TestCaseCreate,
     db: AsyncSession = Depends(get_db),
-    _: User = Depends(get_current_staff),
+    current_user: User = Depends(get_current_staff),
 ):
-    result = await db.execute(select(Task).where(Task.id == task_id))
-    if not result.scalar_one_or_none():
-        raise HTTPException(status_code=404, detail="Task not found")
+    task = await _task_for_edit(db, current_user, task_id)
 
     tc = TestCase(
         task_id=task_id,
@@ -274,6 +381,8 @@ async def add_test_case(
     db.add(tc)
     await db.commit()
     await db.refresh(tc)
+    if task.is_public:
+        visualization.prepare_in_background(task.id)
     return TestCaseOut.model_validate(tc)
 
 
@@ -283,8 +392,9 @@ async def update_test_case(
     tc_id: str,
     data: TestCaseCreate,
     db: AsyncSession = Depends(get_db),
-    _: User = Depends(get_current_staff),
+    current_user: User = Depends(get_current_staff),
 ):
+    task = await _task_for_edit(db, current_user, task_id)
     tc = (await db.execute(
         select(TestCase).where(TestCase.id == tc_id, TestCase.task_id == task_id)
     )).scalar_one_or_none()
@@ -294,6 +404,8 @@ async def update_test_case(
     tc.expected_output, tc.is_hidden, tc.order = data.expected_output, data.is_hidden, data.order
     await db.commit()
     await db.refresh(tc)
+    if task.is_public:
+        visualization.prepare_in_background(task.id)
     return TestCaseOut.model_validate(tc)
 
 
@@ -302,8 +414,9 @@ async def delete_test_case(
     task_id: str,
     tc_id: str,
     db: AsyncSession = Depends(get_db),
-    _: User = Depends(get_current_staff),
+    current_user: User = Depends(get_current_staff),
 ):
+    await _task_for_edit(db, current_user, task_id)
     result = await db.execute(
         select(TestCase).where(TestCase.id == tc_id, TestCase.task_id == task_id)
     )

@@ -23,23 +23,17 @@ class User(Base):
 
 
 class UserProfile(Base):
-    """What a person tells about themself. Staff: title, office, consultation hours, bio. Students: index, programme.
-    Only what the platform needs — no birthday, address or phone (data minimisation)."""
+    """The few things a person tells about themself, asked at sign-up: a picture, and a student's year of study or a
+    teacher's title. (Data minimisation: nothing else.)"""
     __tablename__ = "user_profiles"
 
     user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
     avatar: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
     avatar_type: Mapped[str] = mapped_column(String(30), default="")
-    title: Mapped[str] = mapped_column(String(120), default="")           # e.g. "Associate professor"
+    title: Mapped[str] = mapped_column(String(120), default="")           # a teacher's title, e.g. "доцент"
     bio: Mapped[str] = mapped_column(Text, default="")
-    office: Mapped[str] = mapped_column(String(120), default="")
-    consultation_hours: Mapped[str] = mapped_column(String(300), default="")
-    website: Mapped[str] = mapped_column(String(300), default="")
-    index_number: Mapped[str] = mapped_column(String(30), default="")     # student index, e.g. 211234
-    study_program: Mapped[str] = mapped_column(String(200), default="")
-    study_year: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    study_year: Mapped[int | None] = mapped_column(Integer, nullable=True)  # a student's year of study (1–4)
     show_email: Mapped[bool] = mapped_column(Boolean, default=True)
-    email_reminders: Mapped[bool] = mapped_column(Boolean, default=True)  # deadline reminders by e-mail
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
 

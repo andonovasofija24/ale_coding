@@ -97,27 +97,16 @@ services:
       - PUBLIC_URL=${PUBLIC_URL:-http://localhost:8000}
       - FRONTEND_URL=${FRONTEND_URL:-http://localhost:3000}
       - TRUST_PROXY_HEADERS=${TRUST_PROXY_HEADERS:-false}
-      # per-student limits (0 = no limit); admins are never limited
+      # AI on the platform's key: per minute, and requests per user per 24 h (0 = no limit). With their own key
+      # people have no daily limit; admins are never limited.
       - RATE_AI_PER_MINUTE=${RATE_AI_PER_MINUTE:-10}
-      - RATE_AI_PER_DAY=${RATE_AI_PER_DAY:-300}
+      - RATE_AI_PER_DAY=${RATE_AI_PER_DAY:-100}
       - LOG_RETENTION_DAYS=${LOG_RETENTION_DAYS:-180}
       - STUDENT_EMAIL_DOMAINS=${STUDENT_EMAIL_DOMAINS:-students.finki.ukim.mk}
       - TEACHER_EMAIL_DOMAINS=${TEACHER_EMAIL_DOMAINS:-finki.ukim.mk}
       - RATE_TESTS_PER_MINUTE=${RATE_TESTS_PER_MINUTE:-20}
-      # Exams: submissions are tested this many at a time (= RUNNER_WORKERS × code-runner replicas); the rest wait
-      - SUBMISSION_WORKERS=${SUBMISSION_WORKERS:-${RUNNER_WORKERS:-4}}
       - DB_POOL_SIZE=${DB_POOL_SIZE:-20}
       - DB_MAX_OVERFLOW=${DB_MAX_OVERFLOW:-30}
-      # E-mail: preview (nothing is sent, shown under Admin → Mail) | smtp | microsoft (Graph, Mail.Send)
-      - MAIL_MODE=${MAIL_MODE:-preview}
-      - MAIL_FROM=${MAIL_FROM:-ale@localhost}
-      - MAIL_FROM_NAME=${MAIL_FROM_NAME:-ALE}
-      - SMTP_HOST=${SMTP_HOST:-}
-      - SMTP_PORT=${SMTP_PORT:-587}
-      - SMTP_USER=${SMTP_USER:-}
-      - SMTP_PASSWORD=${SMTP_PASSWORD:-}
-      - SMTP_SECURITY=${SMTP_SECURITY:-starttls}
-      - REMINDER_CHECK_MINUTES=${REMINDER_CHECK_MINUTES:-5}
     ports:
       - "8000:8000"
     depends_on:

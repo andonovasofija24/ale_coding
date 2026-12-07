@@ -8,7 +8,7 @@ import { Plus, Pencil, Trash2, ArrowLeft, FileCode2, Upload, CheckCircle2, Searc
 import AppHeader from '../../components/AppHeader'
 import AdminNav from '../../components/AdminNav'
 import { useAuth } from '../../contexts/AuthContext'
-import TaskChip from '../../components/TaskChip'
+import LangChip from '../../components/LangChip'
 import SubjectIcon from '../../components/SubjectIcon'
 import SubjectForm from '../../components/SubjectForm'
 import EmptyState from '../../components/EmptyState'
@@ -69,7 +69,7 @@ export default function AdminTaskListPage() {
       <AdminNav />
 
       <main className="max-w-4xl mx-auto px-4 sm:px-6 py-10">
-        <Link to="/courses" className="inline-flex items-center gap-1.5 text-sm text-ink-muted hover:text-ink">
+        <Link to="/" className="inline-flex items-center gap-1.5 text-sm text-ink-muted hover:text-ink">
           <ArrowLeft size={15} /> {t('admin.studentView')}
         </Link>
 
@@ -156,7 +156,7 @@ export default function AdminTaskListPage() {
                       {task.title}
                     </Link>
                     <p className="mt-0.5 text-[13px] text-ink-muted">
-                      <TaskChip kind={task.kind} lang={task.language} />
+                      <LangChip lang={task.language} />
                       <span className="inline-block w-1 h-1 rounded-full bg-ink-faint mx-2 align-middle" />
                       {formatDate(task.created_at)}
                       {task.is_public === false && (

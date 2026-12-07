@@ -21,11 +21,11 @@ export default function AppHeader({ children, showAdminLink = true }: { children
   return (
     <header className="h-16 bg-surface border-b-2 border-ink relative z-10">
       <div className="h-full max-w-6xl mx-auto px-4 sm:px-6 flex items-center gap-4">
-        <Link to="/courses" className="flex items-center gap-3 shrink-0" aria-label="ALE">
+        <Link to="/" className="flex items-center gap-3 shrink-0" aria-label="ALE">
           <Logo />
         </Link>
         <nav className="flex items-center gap-0.5" aria-label={t('nav.main')}>
-          <MainLink to="/courses" also="/subjects" tour="nav-courses" icon={<GraduationCap size={16} />} label={t('nav.courses')} />
+          <MainLink to="/" also="/subjects" tour="nav-courses" icon={<GraduationCap size={16} />} label={t('nav.courses')} />
           {isStaff(user) && <MainLink to="/admin/tasks" tour="nav-bank" icon={<Library size={16} />} label={t('nav.taskBank')} />}
         </nav>
         <div className="min-w-0 flex-1 flex items-center">{children}</div>

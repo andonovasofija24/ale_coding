@@ -7,6 +7,7 @@ import asyncio
 import json
 import re
 import time
+from contextvars import ContextVar
 
 from strands import Agent
 
@@ -195,6 +196,23 @@ def _safe_error(e: Exception, key: str) -> str:
     return msg.replace(key, ai_config.mask_key(key)) if key else msg
 
 
+# Calls that never count towards the daily allowance: a teacher preparing a task for everyone (writing it, its tests,
+# translation, diagram) and the visualizations everyone shares. They are still recorded (and limited per minute).
+_uncounted: ContextVar[bool] = ContextVar("ale_ai_uncounted", default=False)
+
+
+def uncounted(on: bool = True) -> None:
+    """From here on in this request, AI calls are authoring / shared work: not counted in the daily allowance."""
+    _uncounted.set(on)
+
+
+def _key_extra(cfg) -> dict:
+    out = {"key": "own" if cfg.source == "personal" else "platform"}   # the daily allowance counts "platform" ...
+    if _uncounted.get():
+        out["free"] = True                                               # ... unless it is authoring / shared work
+    return out
+
+
 async def _invoke(agent: Agent, prompt: str, operation: str):
     """Run the (blocking) agent in a thread; record duration, tokens and outcome."""
     cfg: ai_config.AIConfig = getattr(agent, "_ale_cfg", ai_config.current())
@@ -205,7 +223,7 @@ async def _invoke(agent: Agent, prompt: str, operation: str):
         await observability.record(
             "ai", operation, ok=False, duration_ms=round((time.perf_counter() - start) * 1000),
             provider=cfg.provider, model=cfg.model, prog_language=getattr(agent, "_ale_prog", ""),
-            error=_safe_error(e, cfg.api_key),
+            error=_safe_error(e, cfg.api_key), extra=_key_extra(cfg),
         )
         raise
     usage = getattr(getattr(result, "metrics", None), "accumulated_usage", None) or {}
@@ -213,6 +231,7 @@ async def _invoke(agent: Agent, prompt: str, operation: str):
         "ai", operation, ok=True, duration_ms=round((time.perf_counter() - start) * 1000),
         provider=cfg.provider, model=cfg.model, prog_language=getattr(agent, "_ale_prog", ""),
         input_tokens=int(usage.get("inputTokens", 0) or 0), output_tokens=int(usage.get("outputTokens", 0) or 0),
+        extra=_key_extra(cfg),
     )
     return result
 
@@ -250,6 +269,12 @@ JSON keys and values like "correctness"/"optimization" and true/false must stay 
     return """
 
 LANGUAGE: Write all student-facing text in English."""
+
+
+def _curr() -> str:
+    """How far the subject has got with its material (services/curriculum.py), or ""."""
+    from app.services import curriculum
+    return curriculum.current_note()
 
 
 def _language_reminder(language: Lang) -> str:
@@ -410,7 +435,7 @@ Student's CURRENT code:
 AUTOMATIC TEST RESULTS for the CURRENT code:
 {test_report or "(not available — judge from the code)"}
 {_approach_note(approach, previous_approaches)}
-Decide the single next step. Respond with JSON.{_language_reminder(response_language)}"""
+Decide the single next step. Respond with JSON.{_curr()}{_language_reminder(response_language)}"""
 
     agent = _make_agent(NEXT_STEP_SYSTEM_PROMPT, response_language, language)
     result = await _invoke(agent, prompt, "next_step")
@@ -443,7 +468,8 @@ ANOTHER SOLUTION: the student already solved this task and is now writing a DIFF
 approach: {approach}
 Their earlier solution(s) used:
 {prev}
-Guide them along THIS approach (even if the model solution uses another one). The task is done only when the
+Guide them along THIS approach (even if the model solution uses another one). This is a second solution, so it may
+use material from later in the course. The task is done only when the
 tests pass AND the code really follows this approach — if the tests pass but the code is just the earlier
 solution again, it is not done.
 """
@@ -460,6 +486,8 @@ How many solutions in total (including the ones already written) make sense:
 - a medium task: at most 3;
 - a large task (several functions / classes, several ideas): at most 5.
 Never list an approach the student already used.
+If COURSE PROGRESS is given: an approach that uses material not taught yet is welcome here (it is a second
+solution) — say in its "idea" that it uses material from later in the course.
 
 You MUST respond with valid JSON only, no markdown fences:
 {"size": "small" | "medium" | "large",
@@ -494,7 +522,7 @@ Their latest solution:
 {student_code}
 ```
 
-Respond with JSON.{_language_reminder(response_language)}"""
+Respond with JSON.{_curr()}{_language_reminder(response_language)}"""
     try:
         agent = _make_agent(ALTERNATIVES_SYSTEM_PROMPT, response_language, language)
         data = _parse_json_object(str(await _invoke(agent, prompt, "alternatives")))
@@ -559,7 +587,7 @@ Student's code (attempt #{attempt_number}):
 {student_code}
 ```
 
-Does this code satisfy the current step? Respond with JSON.{_language_reminder(response_language)}"""
+Does this code satisfy the current step? Respond with JSON.{_curr()}{_language_reminder(response_language)}"""
 
     agent = _make_agent(EVAL_SYSTEM_PROMPT, response_language, prog_language)
     result = await _invoke(agent, prompt, "evaluate")
@@ -606,7 +634,7 @@ Student's code:
 Errors from the test runner:
 {errors_text}
 
-Explain what is wrong and how to fix it.{_language_reminder(response_language)}"""
+Explain what is wrong and how to fix it.{_curr()}{_language_reminder(response_language)}"""
 
     agent = _make_agent(EXPLAIN_SYSTEM_PROMPT, response_language, prog_language)
     result = await _invoke(agent, prompt, "explain")
@@ -644,41 +672,11 @@ Student's current code:
 {student_code}
 ```
 
-Give a hint to help them move forward without revealing the solution.{_language_reminder(response_language)}"""
+Give a hint to help them move forward without revealing the solution.{_curr()}{_language_reminder(response_language)}"""
 
     agent = _make_agent(HINT_SYSTEM_PROMPT, response_language, prog_language)
     result = await _invoke(agent, prompt, operation)
     return str(result).strip()
-
-
-EMAIL_SYSTEM_PROMPT = """You write short, clear e-mails from a university teacher (Faculty of Computer Science and Engineering,
-Skopje) to the students of a course. You get the facts and a first draft; improve it.
-Rules:
-- Keep EVERY fact exactly: titles, dates and times, links, numbers. Never invent facts, rooms or rules.
-- Polite, warm and professional; short paragraphs; no emojis; at most ~120 words.
-- Write a Macedonian version (correct Cyrillic, formal "Вие" form) and an English version with the same content.
-- Keep the teacher's signature at the end.
-- Answer ONLY with JSON: {"subject_mk": "...", "body_mk": "...", "subject_en": "...", "body_en": "..."}
-"""
-
-
-async def draft_email(facts: str, current: dict, notes: str = "") -> dict:
-    """A better version of a course e-mail in both languages, for the teacher to check before sending."""
-    prompt = f"""FACTS:
-{facts}
-
-CURRENT DRAFT (Macedonian):
-Subject: {current.get('subject_mk', '')}
-{current.get('body_mk', '')}
-
-CURRENT DRAFT (English):
-Subject: {current.get('subject_en', '')}
-{current.get('body_en', '')}
-
-TEACHER'S WISHES: {notes or '(none)'}"""
-    agent = _make_agent(EMAIL_SYSTEM_PROMPT, "mk", "cpp")
-    data = _parse_json_object(str(await _invoke(agent, prompt, "draft_email")))
-    return {k: str(data.get(k, current.get(k, ""))).strip() for k in ("subject_mk", "body_mk", "subject_en", "body_en")}
 
 
 TRANSLATE_SYSTEM_PROMPT = """You translate programming assignments for a university (Faculty of Computer Science, Skopje)
@@ -831,7 +829,7 @@ expected_output is the result table, columns separated by "|" with a header line
 
 
 async def suggest_tests(description: str, language: str, model_solution: str, existing: list[dict], kind: str,
-                        count: int = 5) -> list[dict]:
+                        count: int = 5, instructions: str = "") -> list[dict]:
     """Draft tests for the teacher to review (they are never saved without the teacher)."""
     fmt = _TEST_FORMATS.get(language) or (
         "FORMAT: " + ("type \"stdin_stdout\": stdin is the program's input, expected_output its exact output."
@@ -852,7 +850,10 @@ MODEL SOLUTION:
 
 EXISTING TESTS:
 {shown}
-
+{f"""
+THE TEACHER'S INSTRUCTIONS FOR THE TESTS (follow them):
+{instructions.strip()}
+""" if instructions.strip() else ""}
 Write {count} new tests."""
     agent = _make_agent(SUGGEST_TESTS_SYSTEM_PROMPT, "en", language)
     data = _parse_json_object(str(await _invoke(agent, prompt, "suggest_tests")))
@@ -904,7 +905,7 @@ Student's solution (passes all tests):
 {student_code}
 ```
 
-Give your suggestions.{_language_reminder(response_language)}"""
+Give your suggestions.{_curr()}{_language_reminder(response_language)}"""
     agent = _make_agent(IMPROVE_SYSTEM_PROMPT, response_language, prog_language)
     return str(await _invoke(agent, prompt, "task_improve")).strip()
 
@@ -942,6 +943,14 @@ For each frame describe the state AFTER that moment:
     {"name": "x", "kind": "value", "value": "42"}
     {"name": "student", "kind": "table", "columns": ["id", "ime"], "rows": [["1", "Ана"], ["2", "Марко"]], "highlight": [1]}
                                                                                      (SQL tables / intermediate results)
+    {"name": "m", "kind": "matrix", "rows": [["1", "2"], ["3", "4"]], "cells": [[1, 0]]}   (2D arrays; "cells" = [row, col]
+                                                                                     pairs that just changed / are read)
+    {"name": "freq", "kind": "map", "entries": [{"key": "a", "value": "2"}], "highlight": [0]}  (map / dict / set)
+    {"name": "head", "kind": "linked", "items": ["3", "7", "9"], "highlight": [1]}  (linked list, head -> tail)
+    {"name": "root", "kind": "tree", "nodes": [{"id": "1", "label": "8", "parent": ""}, {"id": "2", "label": "3",
+     "parent": "1", "side": "L"}], "highlight": ["2"]}                              (binary tree / heap / BST)
+  An array-like structure may also carry "pointers": [{"name": "i", "index": 2}] — the index variables pointing
+  into it right now (i, j, left, right, top…), drawn under the items.
   "highlight" = indices of items that just changed or are being accessed (may be empty).
   Show internal state only at the level a student thinks about (e.g. stack elements, not capacity/pointers),
   unless the task is about that internal state.
@@ -954,6 +963,15 @@ For each frame describe the state AFTER that moment:
   digits left so the next digit fits in the units place: 4 → 47"). "" if the explanation already says it.
 - "tip": optionally ONE extra informative fact connected to this moment (a concept, a pitfall, real-world
   use); "" in most frames — use it only where it really adds something.
+- "variables": EVERY simple local variable in scope and its value after this moment, e.g.
+  [{"name": "i", "value": "2", "changed": true}, {"name": "sum", "value": "7", "changed": false}]
+  ("changed": it got a new value in this frame). Arrays / objects go to "structures", not here.
+- "calls": the call stack, outermost first, with argument values, e.g. ["main()", "fact(n=3)", "fact(n=2)"]
+  (only ["main()"] in a flat program; [] for SQL).
+- "condition": when this moment evaluates a condition (if / while / for / ternary / WHERE), the condition with the
+  current values and its result: {"expr": "i < n  →  2 < 5", "value": true}; otherwise null.
+- "phase": a short name of the part of the run (e.g. "reading input", "loop: iteration 3 of 5", "recursion depth 2",
+  "printing the result"), the same for consecutive frames of one part.
 
 Rules:
 - Use as many frames as the student needs to understand the run — every meaningful moment, including each
@@ -964,11 +982,12 @@ Rules:
 - Never reveal or describe the implementation of the solution — only observable behaviour and state.
 
 You MUST respond with valid JSON only, no markdown fences, in this format:
-{"frames": [ {"line": 1, "code": "...", "explanation": "...", "why": "", "tip": "", "focus": "v", "focus_index": 0,
-               "focus_field": "", "structures": [...], "output": "", "exception": ""} ]}
+{"frames": [ {"line": 1, "code": "...", "explanation": "...", "why": "", "tip": "", "phase": "...", "focus": "v",
+               "focus_index": 0, "focus_field": "", "variables": [...], "calls": ["main()"], "condition": null,
+               "structures": [...], "output": "", "exception": ""} ]}
 """
 
-_STRUCT_KINDS = ("stack", "array", "queue", "object", "value", "table")
+_STRUCT_KINDS = ("stack", "array", "queue", "object", "value", "table", "matrix", "map", "linked", "tree")
 MAX_FRAMES = 120  # only a safety limit: the AI decides how many moments the run needs
 
 
@@ -992,11 +1011,31 @@ def _clean_frames(data: dict) -> list[dict]:
             kind = st.get("kind") if st.get("kind") in _STRUCT_KINDS else "value"
             item = {"name": s(st.get("name")), "kind": kind, "type": s(st.get("type")),
                     "items": [], "highlight": [], "fields": [], "value": s(st.get("value")),
-                    "columns": [], "rows": []}
-            if kind in ("stack", "array", "queue"):
+                    "columns": [], "rows": [], "cells": [], "entries": [], "nodes": [], "pointers": [], "marked": []}
+            if kind in ("stack", "array", "queue", "linked"):
                 item["items"] = [s(x) for x in (st.get("items") or [])][:50]
                 item["highlight"] = [h for h in (st.get("highlight") or [])
                                      if isinstance(h, int) and 0 <= h < len(item["items"])]
+                item["pointers"] = [{"name": s(p.get("name"))[:12], "index": p["index"]}
+                                    for p in (st.get("pointers") or []) if isinstance(p, dict)
+                                    and isinstance(p.get("index"), int) and 0 <= p["index"] <= len(item["items"])][:6]
+            elif kind == "matrix":
+                item["rows"] = [[s(c) for c in r][:16] for r in (st.get("rows") or []) if isinstance(r, list)][:16]
+                item["cells"] = [[c[0], c[1]] for c in (st.get("cells") or []) if isinstance(c, list) and len(c) == 2
+                                 and all(isinstance(x, int) for x in c) and 0 <= c[0] < len(item["rows"])
+                                 and 0 <= c[1] < len(item["rows"][c[0]])]
+            elif kind == "map":
+                item["entries"] = [{"key": s(e.get("key")), "value": s(e.get("value"))}
+                                   for e in (st.get("entries") or []) if isinstance(e, dict)][:30]
+                item["highlight"] = [h for h in (st.get("highlight") or [])
+                                     if isinstance(h, int) and 0 <= h < len(item["entries"])]
+            elif kind == "tree":
+                nodes = [{"id": s(n.get("id")), "label": s(n.get("label")), "parent": s(n.get("parent")),
+                          "side": "R" if s(n.get("side")).upper().startswith("R") else "L"}
+                         for n in (st.get("nodes") or []) if isinstance(n, dict) and s(n.get("id"))][:40]
+                item["nodes"] = nodes
+                ids = {n["id"] for n in nodes}
+                item["marked"] = [s(h) for h in (st.get("highlight") or []) if s(h) in ids]
             elif kind == "table":
                 item["columns"] = [s(c) for c in (st.get("columns") or [])][:12]
                 item["rows"] = [[s(c) for c in r][:12] for r in (st.get("rows") or []) if isinstance(r, list)][:30]
@@ -1021,6 +1060,12 @@ def _clean_frames(data: dict) -> list[dict]:
             "structures": structs,
             "output": s(f.get("output")),
             "exception": s(f.get("exception")),
+            "phase": s(f.get("phase"))[:80],
+            "variables": [{"name": s(v.get("name"))[:30], "value": s(v.get("value"))[:80], "changed": bool(v.get("changed"))}
+                          for v in (f.get("variables") or []) if isinstance(v, dict) and s(v.get("name"))][:20],
+            "calls": [s(c)[:80] for c in (f.get("calls") or []) if s(c)][:12],
+            "condition": ({"expr": s(cond.get("expr"))[:160], "value": bool(cond.get("value"))}
+                          if isinstance(cond := f.get("condition"), dict) and s(cond.get("expr")) else None),
         })
     if not frames:
         raise ValueError("No valid frames")
@@ -1036,6 +1081,7 @@ async def visualize_test(
     expected_output: str,
     response_language: Lang = "en",
     prog_language: str = "cpp",
+    teacher_note: str = "",
 ) -> list[dict]:
     """Return a list of frames describing how the example test runs. Raises RuntimeError on bad output."""
     if test_type == "code_sample":
@@ -1057,7 +1103,10 @@ Expected output:
 {expected_output}
 
 Programming language: {_prog(prog_language)}
-
+{f"""
+THE TEACHER'S INSTRUCTIONS FOR THIS VISUALIZATION (follow them — what to show, stress and explain):
+{teacher_note.strip()}
+""" if teacher_note.strip() else ""}
 Produce the step-by-step trace as JSON. The "explanation" texts are student-facing.{_language_reminder(response_language)}"""
 
     agent = _make_agent(VISUALIZE_SYSTEM_PROMPT, response_language, prog_language)
@@ -1085,6 +1134,8 @@ The task must be self-contained, precise and testable automatically:
 - for diagrams: a short story of a domain with every element the diagram must contain (in words).
 Levels: "easy" = one idea, a few lines; "medium" = a typical lab task; "hard" = an exam-level task with several parts.
 If a topic is given, the task is about it. Make it different from the student's previous tasks (listed).
+If COURSE PROGRESS is given, the task must be solvable with what was taught so far (its model solution uses only
+that), and preferably practises the latest weeks' topics.
 Write in a friendly, clear style; the description is Markdown.
 
 Answer with ONLY a JSON object:
@@ -1095,6 +1146,57 @@ Answer with ONLY a JSON object:
 """
 
 PRACTICE_LEVELS = ("easy", "medium", "hard")
+
+
+TEACHER_DRAFT_SYSTEM_PROMPT = """You help a university teacher at FINKI (Faculty of Computer Science and Engineering, Skopje)
+write ONE programming task for their students. The teacher gives short instructions (the idea, what to practise,
+sometimes constraints or an example); you turn them into a complete task, faithful to the instructions — never change
+what they asked for, only make it precise.
+
+The task must be self-contained, precise and testable automatically:
+- the description says exactly what to write: names and signatures of the functions / classes (FUNCTION tasks), or
+  the exact input and output format (PROGRAM tasks), with one or two small worked examples;
+- for SQL: describe the tables (names, columns, types) the query works on — the tests create exactly those;
+- for web pages: what must be on the page (elements, ids / classes the tests can find, layout, behaviour);
+- for diagrams: a short story of a domain with every element the diagram must contain (in words).
+Levels: "easy" = one idea, a few lines; "medium" = a typical lab task; "hard" = an exam-level task with several parts.
+If COURSE PROGRESS is given, the model solution uses only what was taught so far.
+The description is Markdown: a short motivating sentence, the precise task, input/output (or the signatures),
+examples, and notes on edge cases. Friendly and clear.
+The starter code is what the student starts from: signatures with empty bodies or a skeleton with TODO comments —
+never the solution. The model solution is complete, correct, idiomatic and follows the description exactly.
+
+Answer with ONLY a JSON object:
+{"title": "short title (max 70 chars)",
+ "description": "Markdown task text",
+ "starter_code": "the skeleton ('' for diagrams)",
+ "model_solution": "a complete, correct solution ('' for diagrams)"}
+"""
+
+
+async def draft_task(instructions: str, language: str, kind: str, level: str, subject: str,
+                     response_language: Lang = "mk") -> dict:
+    """A teacher's short instructions -> title, description, starter code and model solution. Raises RuntimeError."""
+    prompt = f"""SUBJECT: {subject or "(not given)"}
+LANGUAGE: {_prog(language)}
+{_harness_note(language, kind)}
+LEVEL: {level if level in PRACTICE_LEVELS else "medium"}
+
+THE TEACHER'S INSTRUCTIONS:
+{instructions.strip()}
+
+Write the task. JSON only.{_curr()}{_language_reminder(response_language)}"""
+    agent = _make_agent(TEACHER_DRAFT_SYSTEM_PROMPT, response_language, language)
+    text = str(await _invoke(agent, prompt, "draft_task"))
+    try:
+        data = _parse_json_object(text)
+    except (json.JSONDecodeError, ValueError) as e:
+        raise RuntimeError(f"Agent returned invalid task JSON: {text[:200]}") from e
+    out = {k: str(data.get(k) or "").strip() for k in ("title", "description", "starter_code", "model_solution")}
+    if not out["title"] or not out["description"]:
+        raise RuntimeError("The task has no title or description")
+    out["title"] = out["title"][:200]
+    return out
 
 
 async def practice_task(subject: str, language: str, kind: str, level: str, topic: str, previous: list[str],
@@ -1110,7 +1212,7 @@ TOPIC: {topic.strip() or "(any topic typical for the subject)"}
 The student's previous practice tasks in this subject:
 {prev}
 
-Write the task. JSON only.{_language_reminder(response_language)}"""
+Write the task. JSON only.{_curr()}{_language_reminder(response_language)}"""
     agent = _make_agent(PRACTICE_SYSTEM_PROMPT, response_language, language)
     text = str(await _invoke(agent, prompt, "practice_task"))
     try:
@@ -1122,129 +1224,3 @@ Write the task. JSON only.{_language_reminder(response_language)}"""
         raise RuntimeError("The practice task has no title or description")
     out["title"] = out["title"][:200]
     return out
-
-
-# ---------------------------------------------------------------------------
-# Grading tutor: a suggestion of points for the staff member who grades (лаборант, assistant, professor)
-# ---------------------------------------------------------------------------
-
-GRADING_SYSTEM_PROMPT = """You are a grading assistant for university lab work (Faculty of Computer Science, Skopje).
-A staff member (often a лаборант) grades one student's solution and asks you for a suggestion. They decide; you only
-help them grade quickly, fairly and consistently.
-Rules:
-- Base everything on the task, the automatic test results and the student's code. Never invent tests or output.
-- If all tests pass, start from full points and deduct only for clear problems the task asks about (e.g. a required
-  function, structure or style that is missing, hard-coded answers, solutions that only fit the visible tests).
-- If tests fail, the automatic points already reflect it: suggest giving back part of the points only for work that
-  is clearly correct (e.g. one small mistake), and say so.
-- With a rubric, score every criterion (within its maximum) and let the points be their sum.
-- "issues": concrete, with the line number of the student's code when there is one. At most 6.
-- "comment": 1-3 sentences to the student — polite, specific, what to improve. No grades in it.
-- Answer ONLY with JSON:
-  {"points": number, "rubric_scores": {"<criterion id>": number} or null, "summary": "...",
-   "strengths": ["..."], "issues": [{"line": number or null, "note": "..."}], "comment": "..."}
-"""
-
-
-async def grading_assist(task_title: str, task_description: str, model_solution: str, language: str, rubric: list,
-                         max_points: float, auto_points: float | None, passed: int | None, total: int | None,
-                         student_code: str, response_language: Lang = "mk") -> dict:
-    """A suggestion of points (and per-criterion scores), what is good, the issues by line, and a comment."""
-    rub = "\n".join(f'- id "{c.get("id")}": {c.get("title") or c.get("name") or ""} (max {c.get("points")})'
-                    for c in (rubric or [])) or "(none)"
-    tests = f"{passed} of {total} tests passed" if total else "no automatic tests for this task"
-    numbered = "\n".join(f"{i:>3}| {line}" for i, line in enumerate((student_code or "").splitlines(), start=1))
-    prompt = f"""TASK: {task_title}
-{task_description}
-
-MAX POINTS: {max_points:g}
-AUTOMATIC POINTS (from the tests): {'-' if auto_points is None else f'{auto_points:g}'} ({tests})
-RUBRIC:
-{rub}
-
-MODEL SOLUTION (for you only):
-```{_fence(language)}
-{model_solution or '(not given)'}
-```
-
-STUDENT'S SOLUTION (line numbers on the left):
-```{_fence(language)}
-{numbered or '(empty)'}
-```{_language_reminder(response_language)}"""
-    agent = _make_agent(GRADING_SYSTEM_PROMPT, response_language, language)
-    data = _parse_json_object(str(await _invoke(agent, prompt, "grading_assist")))
-    crit = {str(c.get("id")): float(c.get("points") or 0) for c in (rubric or []) if c.get("id") is not None}
-    scores = None
-    if crit and isinstance(data.get("rubric_scores"), dict):
-        scores = {k: round(min(max(float(v or 0), 0.0), crit[k]), 2) for k, v in data["rubric_scores"].items()
-                  if k in crit and isinstance(v, (int, float))}
-    try:
-        points = float(data.get("points"))
-    except (TypeError, ValueError):
-        points = sum(scores.values()) if scores else (auto_points or 0.0)
-    if scores and crit:
-        total_crit = sum(crit.values()) or 1
-        points = sum(scores.values()) / total_crit * max_points
-    issues = []
-    for x in (data.get("issues") or [])[:6]:
-        if isinstance(x, dict) and str(x.get("note") or "").strip():
-            line = x.get("line")
-            issues.append({"line": int(line) if isinstance(line, (int, float)) and line >= 1 else None,
-                           "note": str(x["note"]).strip()})
-    return {"points": round(min(max(points, 0.0), max_points), 2), "rubric_scores": scores,
-            "summary": str(data.get("summary") or "").strip(),
-            "strengths": [str(x).strip() for x in (data.get("strengths") or []) if str(x).strip()][:5],
-            "issues": issues, "comment": str(data.get("comment") or "").strip()}
-
-
-# ---------------------------------------------------------------------------
-# Staff: a project task (the students hand in a zip) with a rubric and a reference solution (files)
-# ---------------------------------------------------------------------------
-
-PROJECT_SYSTEM_PROMPT = """You are a university teacher at FINKI (Faculty of Computer Science and Engineering, Skopje).
-Write a small PROJECT task for a lab or a colloquium exercise: the students hand in a zip with several files, and the
-staff grade it with a rubric. Also write the reference solution as files (for the staff only).
-Rules:
-- The task must fit the subject, the language and the level; doable in 60-120 minutes.
-- Description in Markdown: what to build, the required files / classes / functions, input and output, and exactly
-  what goes into the zip (file names and folders).
-- Rubric: 3-6 criteria with points that add up to 10, each concrete and checkable.
-- Reference solution: 2-6 complete, runnable files (no placeholders), at most ~250 lines in total.
-- Answer ONLY with JSON:
-  {"title": "...", "description": "...", "rubric": [{"title": "...", "points": 3}],
-   "files": [{"path": "src/Main.java", "content": "..."}]}
-"""
-
-
-async def project_task(subject: str, language: str, level: str, topic: str, previous: list[str],
-                       response_language: Lang = "mk") -> dict:
-    prev = "\n".join(f"- {p}" for p in previous[:30]) or "(none)"
-    prompt = f"""SUBJECT: {subject}
-LANGUAGE: {_prog(language)}
-LEVEL: {level}
-TOPIC: {topic.strip() or "(any topic typical for the subject)"}
-
-Tasks the course already has (do not repeat them):
-{prev}
-
-Write the project task. JSON only.{_language_reminder(response_language)}"""
-    agent = _make_agent(PROJECT_SYSTEM_PROMPT, response_language, language)
-    data = _parse_json_object(str(await _invoke(agent, prompt, "project_task")))
-    title, description = str(data.get("title") or "").strip()[:200], str(data.get("description") or "").strip()
-    files = []
-    for f in (data.get("files") or [])[:12]:
-        if isinstance(f, dict) and str(f.get("path") or "").strip() and str(f.get("content") or "").strip():
-            path = str(f["path"]).strip().lstrip("/").replace("..", "")[:200]
-            files.append({"path": path, "content": str(f["content"])[:60_000]})
-    rubric = []
-    for i, c in enumerate((data.get("rubric") or [])[:8], start=1):
-        if isinstance(c, dict) and str(c.get("title") or "").strip():
-            try:
-                pts = max(0.0, min(100.0, float(c.get("points") or 0)))
-            except (TypeError, ValueError):
-                pts = 0.0
-            if pts > 0:
-                rubric.append({"id": f"c{i}", "title": str(c["title"]).strip()[:200], "points": pts})
-    if not title or not description or not files or not rubric:
-        raise RuntimeError("The project task is incomplete")
-    return {"title": title, "description": description, "rubric": rubric, "files": files}

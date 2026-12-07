@@ -3,9 +3,9 @@
  * data-tour="…" (and, if needed, first goes to a page). Without a target the step is a centred card (the welcome).
  * Texts: tour.<step>.title / tour.<step>.body in i18n/translations.ts.
  *
- * The main tour of a role starts by itself the first time someone signs in; the task tour the first time they
- * open a task; the course tour the first time staff open a course. The "Водич" button in the top bar replays the
- * tour of the page you are on.
+ * The main tour of a role starts by itself only right after someone signs up (and fills in their profile); then the
+ * task tour the first time they open a task. After any later sign-in a small card only offers the tour. The "Водич"
+ * button in the top bar plays the tour of the page you are on, any time.
  */
 import type { UserRole } from '../types'
 
@@ -29,9 +29,10 @@ const profileSteps = (staff: boolean): TourStep[] => [
 export const TOURS: Record<string, TourStep[]> = {
   student: [
     { key: 'welcomeStudent', icon: 'sparkles' },
-    { key: 'navSubjects', target: 'nav-courses', path: '/courses', icon: 'cap' },
-    { key: 'console', target: 'home-console', path: '/courses', icon: 'terminal' },
-    { key: 'catalog', target: 'subjects', path: '/courses', icon: 'library' },
+    { key: 'navSubjects', target: 'nav-courses', path: '/', icon: 'cap' },
+    { key: 'console', target: 'home-console', path: '/', icon: 'terminal' },
+    { key: 'catalog', target: 'subjects', path: '/', icon: 'library' },
+    { key: 'aiAllowance', icon: 'sparkles' },
     ...profileSteps(false),
     { key: 'language', target: 'lang-switch', icon: 'languages' },
     { key: 'help', target: 'help', icon: 'compass' },
@@ -39,19 +40,15 @@ export const TOURS: Record<string, TourStep[]> = {
   ],
   professor: [
     { key: 'welcomeStaff', icon: 'sparkles' },
-    { key: 'navSubjects', target: 'nav-courses', path: '/courses', icon: 'cap' },
-    { key: 'consoleStaff', target: 'home-console', path: '/courses', icon: 'terminal' },
-    { key: 'catalogStaff', target: 'subjects', path: '/courses', icon: 'library' },
-    { key: 'bank', target: 'nav-bank', icon: 'book' },
-    ...profileSteps(true),
-    { key: 'help', target: 'help', icon: 'compass' },
-    { key: 'doneStaff', icon: 'flag' },
-  ],
-  assistant: [
-    { key: 'welcomeStaff', icon: 'sparkles' },
-    { key: 'navSubjects', target: 'nav-courses', path: '/courses', icon: 'cap' },
-    { key: 'consoleStaff', target: 'home-console', path: '/courses', icon: 'terminal' },
-    { key: 'catalogStaff', target: 'subjects', path: '/courses', icon: 'library' },
+    { key: 'navSubjects', target: 'nav-courses', path: '/', icon: 'cap' },
+    { key: 'consoleStaff', target: 'home-console', path: '/', icon: 'terminal' },
+    { key: 'chooseSubjects', target: 'choose-subjects', path: '/', icon: 'book' },
+    { key: 'catalogStaff', target: 'subjects', path: '/', icon: 'library' },
+    { key: 'planWeeks', icon: 'route' },
+    // writing a task: the AI studio, its three steps, and the student's view before posting
+    { key: 'studio', target: 'ai-studio', path: '/admin/tasks/new', icon: 'sparkles' },
+    { key: 'studioSteps', target: 'studio-steps', path: '/admin/tasks/new', icon: 'route' },
+    { key: 'studentView', target: 'task-preview', path: '/admin/tasks/new', icon: 'eye' },
     { key: 'bank', target: 'nav-bank', icon: 'book' },
     ...profileSteps(true),
     { key: 'help', target: 'help', icon: 'compass' },
@@ -59,8 +56,8 @@ export const TOURS: Record<string, TourStep[]> = {
   ],
   admin: [
     { key: 'welcomeAdmin', icon: 'sparkles' },
-    { key: 'navSubjects', target: 'nav-courses', path: '/courses', icon: 'cap' },
-    { key: 'consoleAdmin', target: 'home-console', path: '/courses', icon: 'terminal' },
+    { key: 'navSubjects', target: 'nav-courses', path: '/', icon: 'cap' },
+    { key: 'consoleAdmin', target: 'home-console', path: '/', icon: 'terminal' },
     { key: 'bank', target: 'nav-bank', icon: 'book' },
     { key: 'adminArea', target: 'admin-link', icon: 'settings' },
     ...profileSteps(true),
@@ -76,15 +73,6 @@ export const TOURS: Record<string, TourStep[]> = {
     { key: 'taskTutor', target: 'task-tabs', icon: 'route' },
     { key: 'taskStart', target: 'task-start', icon: 'play' },
   ],
-  courseStaff: [
-    { key: 'courseTabs', target: 'course-tabs', icon: 'tabs' },
-    { key: 'assignNew', target: 'assign-new', icon: 'plus' },
-    { key: 'courseStudents', target: 'course-tabs', icon: 'users' },
-  ],
-  courseLab: [
-    { key: 'courseLab', target: 'course-tabs', icon: 'tabs' },
-    { key: 'labAssignments', target: 'assignments-list', icon: 'clipboard' },
-  ],
 }
 
 // teacher accounts (and the old professor / assistant names) share the staff tour
@@ -97,3 +85,15 @@ export function tourDone(tour: string, uid: string): boolean {
 export function markTourDone(tour: string, uid: string) {
   try { localStorage.setItem(KEY(tour, uid), 'done') } catch { /* ignore */ }
 }
+
+// set at sign-up / sign-in, read once by the tour provider
+export const START_KEY = 'ale-tour-start'   // just signed up: start the main tour
+export const OFFER_KEY = 'ale-tour-offer'   // just signed in: offer the tour
+const NEW_KEY = (uid: string) => `ale-newcomer:${uid}`
+export function setFlag(key: string) { try { sessionStorage.setItem(key, '1') } catch { /* ignore */ } }
+export function takeFlag(key: string): boolean {
+  try { const v = sessionStorage.getItem(key) === '1'; sessionStorage.removeItem(key); return v } catch { return false }
+}
+/** someone who signed up in this browser: their page tours (e.g. the task's) start by themselves once */
+export function markNewcomer(uid: string) { try { localStorage.setItem(NEW_KEY(uid), '1') } catch { /* ignore */ } }
+export function isNewcomer(uid: string): boolean { try { return localStorage.getItem(NEW_KEY(uid)) === '1' } catch { return false } }

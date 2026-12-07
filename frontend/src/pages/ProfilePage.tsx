@@ -1,31 +1,24 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Camera, ExternalLink, IdCard, KeyRound, Loader2, Save, Trash2 } from 'lucide-react'
+import { BookOpen, Camera, ExternalLink, IdCard, KeyRound, Loader2, Pencil, Save, Trash2 } from 'lucide-react'
 import { IconTile, SectionTitle } from '../components/EmptyState'
-import { profileApi } from '../services/api'
+import { profileApi, subjectsApi } from '../services/api'
 import { useAuth } from '../contexts/AuthContext'
 import { useLanguage } from '../i18n/LanguageContext'
-import { Profile } from '../types'
+import { Profile, SubjectSummary } from '../types'
 import AppHeader from '../components/AppHeader'
 import Avatar from '../components/Avatar'
 import PasswordInput from '../components/PasswordInput'
 import OwnAIKeyCard from '../components/OwnAIKeyCard'
 import LogView from '../components/LogView'
+import { squareJpeg, TITLES_EN, TITLES_MK } from '../lib/avatar'
+import { ChooseSubjects } from './HomePage'
 
-/** Crop the middle square of a picture and shrink it to 256×256 JPEG in the browser (small upload, no EXIF). */
-async function squareJpeg(file: File, size = 256): Promise<Blob> {
-  const img = await createImageBitmap(file)
-  const side = Math.min(img.width, img.height)
-  const canvas = document.createElement('canvas')
-  canvas.width = canvas.height = size
-  canvas.getContext('2d')!.drawImage(img, (img.width - side) / 2, (img.height - side) / 2, side, side, 0, 0, size, size)
-  return new Promise((ok, fail) => canvas.toBlob((b) => (b ? ok(b) : fail(new Error('encode'))), 'image/jpeg', 0.88))
-}
-
-/** My profile: picture, name, the facts that matter for my role, who may see my e-mail, password. */
+/** My profile: picture, name, year of study (students) or title and subjects (teachers), who may see my e-mail,
+ *  my own AI key, password. */
 export default function ProfilePage() {
-  const { t, tError } = useLanguage()
+  const { t, tError, lang } = useLanguage()
   const { refreshUser } = useAuth()
   const qc = useQueryClient()
   const { data: p } = useQuery<Profile>({ queryKey: ['profile'], queryFn: profileApi.mine })
@@ -35,6 +28,10 @@ export default function ProfilePage() {
   const [picBusy, setPicBusy] = useState(false)
   const fileRef = useRef<HTMLInputElement>(null)
   useEffect(() => { if (p) setForm(p) }, [p])
+  // /profile#ai-key (from "today's AI requests are used up") scrolls to the key
+  useEffect(() => {
+    if (form && window.location.hash) document.getElementById(window.location.hash.slice(1))?.scrollIntoView({ behavior: 'smooth' })
+  }, [!!form])
 
   if (!form) return <Shell><div className="flex justify-center py-20 text-ink-muted"><Loader2 className="animate-spin" /></div></Shell>
   const staff = form.role !== 'student'
@@ -46,16 +43,14 @@ export default function ProfilePage() {
     setSaving(true); setMsg('')
     try {
       const out = await profileApi.update({
-        name: form.name, bio: form.bio, show_email: form.show_email, title: form.title ?? '', office: form.office ?? '',
-        consultation_hours: form.consultation_hours ?? '', website: form.website ?? '', index_number: form.index_number ?? '',
-        study_program: form.study_program ?? '', study_year: form.study_year ? Number(form.study_year) : null,
-        email_reminders: form.email_reminders !== false,
+        name: form.name, bio: form.bio, show_email: form.show_email, title: form.title ?? '',
+        study_year: form.study_year ? Number(form.study_year) : null,
       })
       qc.setQueryData(['profile'], out)
       await refreshUser()
-      setMsg(t('course.saved'))
+      setMsg(t('plan.savedShort'))
     } catch (err: any) {
-      setMsg(tError(err.response?.data?.detail, 'course.actionFailed'))
+      setMsg(tError(err.response?.data?.detail, 'profile.saveFailed'))
     } finally { setSaving(false) }
   }
 
@@ -102,45 +97,23 @@ export default function ProfilePage() {
             <input id="p-name" className="input" value={form.name} onChange={set('name')} required maxLength={255} />
           </div>
           {staff ? (
-            <>
-              <div className="grid sm:grid-cols-2 gap-3">
-                <div>
-                  <label htmlFor="p-title" className="field-label">{t('profile.title')}</label>
-                  <input id="p-title" className="input" value={form.title ?? ''} onChange={set('title')} maxLength={120} placeholder={t('profile.titlePlaceholder')} />
-                </div>
-                <div>
-                  <label htmlFor="p-office" className="field-label">{t('profile.office')}</label>
-                  <input id="p-office" className="input" value={form.office ?? ''} onChange={set('office')} maxLength={120} placeholder={t('profile.officePlaceholder')} />
-                </div>
-              </div>
-              <div>
-                <label htmlFor="p-hours" className="field-label">{t('profile.hours')}</label>
-                <input id="p-hours" className="input" value={form.consultation_hours ?? ''} onChange={set('consultation_hours')} maxLength={300} placeholder={t('profile.hoursPlaceholder')} />
-              </div>
-              <div>
-                <label htmlFor="p-web" className="field-label">{t('profile.website')}</label>
-                <input id="p-web" type="url" className="input" value={form.website ?? ''} onChange={set('website')} maxLength={300} placeholder="https://" />
-              </div>
-            </>
-          ) : (
-            <div className="grid sm:grid-cols-[10rem_minmax(0,1fr)_8rem] gap-3">
-              <div>
-                <label htmlFor="p-index" className="field-label">{t('profile.index')}</label>
-                <input id="p-index" className="input" value={form.index_number ?? ''} onChange={set('index_number')} maxLength={30} placeholder="211234" />
-              </div>
-              <div>
-                <label htmlFor="p-prog" className="field-label">{t('profile.program')}</label>
-                <input id="p-prog" className="input" value={form.study_program ?? ''} onChange={set('study_program')} maxLength={200} placeholder={t('profile.programPlaceholder')} />
-              </div>
-              <div>
-                <label htmlFor="p-year" className="field-label">{t('profile.year')}</label>
-                <select id="p-year" className="input" value={form.study_year ?? ''} onChange={(e) => setForm({ ...form, study_year: e.target.value ? Number(e.target.value) : null })}>
-                  <option value="">—</option>
-                  {[1, 2, 3, 4, 5, 6].map((y) => <option key={y} value={y}>{y}</option>)}
-                </select>
-              </div>
-              <p className="sm:col-span-3 field-hint -mt-1">{t('profile.studentFactsHint')}</p>
+            <div>
+              <label htmlFor="p-title" className="field-label">{t('reg.title')}</label>
+              <input id="p-title" className="input" list="p-titles" value={form.title ?? ''} onChange={set('title')} maxLength={120} required={form.role === 'teacher'} />
+              <datalist id="p-titles">{(lang === 'mk' ? TITLES_MK : TITLES_EN).map((x) => <option key={x} value={x} />)}</datalist>
             </div>
+          ) : (
+            <fieldset>
+              <legend className="field-label">{t('reg.year')}</legend>
+              <div className="grid grid-cols-4 gap-2 max-w-sm">
+                {[1, 2, 3, 4].map((y) => (
+                  <button key={y} type="button" aria-pressed={form.study_year === y} onClick={() => setForm({ ...form, study_year: y })}
+                    className={`h-10 rounded-lg border-2 text-sm font-bold ${form.study_year === y ? 'bg-ink border-ink text-white' : 'bg-surface border-line text-ink-soft hover:border-ink-faint'}`}>
+                    {t('reg.yearN', { n: y })}
+                  </button>
+                ))}
+              </div>
+            </fieldset>
           )}
           <div>
             <label htmlFor="p-bio" className="field-label">{staff ? t('profile.bioStaff') : t('profile.bioStudent')}</label>
@@ -154,16 +127,6 @@ export default function ProfilePage() {
               <span className="block text-[13px] text-ink-muted">{t('profile.showEmailHint')}</span>
             </span>
           </label>
-          {!staff && (
-            <label className="flex items-start gap-3 cursor-pointer">
-              <input type="checkbox" className="w-4 h-4 mt-0.5 accent-cobalt" checked={form.email_reminders !== false}
-                onChange={(e) => setForm({ ...form, email_reminders: e.target.checked })} />
-              <span>
-                <span className="font-semibold text-sm">{t('profile.reminders')}</span>
-                <span className="block text-[13px] text-ink-muted">{t('profile.remindersHint')}</span>
-              </span>
-            </label>
-          )}
           <div className="flex items-center gap-3">
             <button type="submit" disabled={saving} className="btn-primary">
               {saving ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />} {t('common.save')}
@@ -172,6 +135,8 @@ export default function ProfilePage() {
           </div>
         </section>
       </form>
+
+      {form.role === 'teacher' && <MySubjects subjects={form.subjects ?? []} />}
 
       <OwnAIKeyCard />
 
@@ -188,6 +153,31 @@ export default function ProfilePage() {
   )
 }
 
+/** The subjects I teach (only for them I post tasks and keep the weekly plan). */
+function MySubjects({ subjects }: { subjects: { id: string; name: string; code: string }[] }) {
+  const { t } = useLanguage()
+  const qc = useQueryClient()
+  const [open, setOpen] = useState(false)
+  const { data: all } = useQuery<{ subjects: SubjectSummary[] }>({ queryKey: ['subjects'], queryFn: subjectsApi.list, enabled: open })
+  return (
+    <section className="mt-5 card p-5 sm:p-6">
+      <div className="flex flex-wrap items-start gap-3">
+        <SectionTitle icon={<BookOpen size={15} />} tone="ok" hint={t('home.chooseHint')}>{t('home.yourSubjects')}</SectionTitle>
+        <button className="btn-secondary btn-sm ml-auto" onClick={() => setOpen(true)}><Pencil size={14} /> {t('home.chooseSubjects')}</button>
+      </div>
+      {subjects.length === 0 ? <p className="mt-3 text-[13px] text-ink-muted">{t('home.teachesNone')}</p> : (
+        <ul className="mt-3 flex flex-wrap gap-2">
+          {subjects.map((s) => (
+            <li key={s.id}><Link to={`/subjects/${s.id}`} className="inline-flex items-center gap-2 rounded-lg border-2 border-line px-2.5 py-1 text-[13px] font-semibold hover:border-ink">
+              <span className="font-mono text-[11px] text-ink-muted">{s.code}</span> {s.name}</Link></li>
+          ))}
+        </ul>
+      )}
+      {open && all && <ChooseSubjects subjects={all.subjects} onClose={() => { setOpen(false); qc.invalidateQueries({ queryKey: ['profile'] }) }} />}
+    </section>
+  )
+}
+
 function PasswordCard() {
   const { t, tError } = useLanguage()
   const [current, setCurrent] = useState('')
@@ -201,7 +191,7 @@ function PasswordCard() {
       await profileApi.changePassword(current, next)
       setCurrent(''); setNext(''); setMsg({ ok: true, text: t('profile.passwordChanged') })
     } catch (err: any) {
-      setMsg({ ok: false, text: tError(err.response?.data?.detail, 'course.actionFailed') })
+      setMsg({ ok: false, text: tError(err.response?.data?.detail, 'profile.saveFailed') })
     } finally { setBusy(false) }
   }
   return (

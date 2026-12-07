@@ -26,7 +26,7 @@ export default function LoginPage() {
     setLoading(true)
     try {
       await login(email, password)
-      navigate('/courses')
+      navigate('/')
     } catch (err: any) {
       setError(tError(err.response?.data?.detail, 'auth.loginFailed'))
     } finally {

@@ -2,7 +2,12 @@
 Per-student limits, so one student (or a script) can't exhaust the AI budget or the code runner.
 
 - AI requests per minute and test runs per minute: in-memory sliding window (one backend process).
-- AI calls per day: counted from the `events` table, so it survives restarts and counts real provider calls.
+- Students' AI calls on the platform's (admin's) key per 24 hours (RATE_AI_PER_DAY, 100): counted from the `events`
+  table, so it survives restarts and counts real provider calls. Then the student waits, or adds their own key (their
+  own key is never limited by this — and they may use it anywhere, also to spare the platform's key). Teachers have
+  no daily limit (only the per-minute one).
+- Not counted: what a teacher does to prepare a task for everyone (writing it with AI, tests, translation, diagram)
+  and the visualizations everyone shares (agent_service.uncounted()).
 - One test run at a time per student: a second click while a run is in progress is refused.
 
 Admins are never limited. Every refusal is a 429 with Retry-After and is recorded as a "limit" event,
@@ -67,13 +72,28 @@ async def allow(user: User, bucket: str, limit: int) -> bool:
         return True
 
 
-async def _ai_calls_today(user: User) -> int:
+def _platform_calls(user: User, since):
+    return select(Event.created_at).where(
+        Event.user_id == user.id, Event.kind == "ai", Event.created_at >= since,
+        func.coalesce(Event.extra["key"].astext, "platform") == "platform",
+        func.coalesce(Event.extra["free"].astext, "false") != "true")   # a teacher's authoring, shared visualizations
+
+
+async def usage(user: User) -> dict:
+    """How much of today's allowance on the platform's key this person used: {used, limit, left, resets_at, own_key}.
+    Only students have one (limit None for teachers and admins)."""
+    limit = settings.RATE_AI_PER_DAY
+    own = ai_config.personal() is not None
+    if user.role != "student" or limit <= 0:
+        return {"used": 0, "limit": None, "left": None, "resets_at": None, "own_key": own}
     since = datetime.utcnow() - timedelta(days=1)
     async with AsyncSessionLocal() as db:
-        return (await db.execute(
-            select(func.count()).select_from(Event).where(
-                Event.user_id == user.id, Event.kind == "ai", Event.created_at >= since)
-        )).scalar_one()
+        times = (await db.execute(_platform_calls(user, since).order_by(Event.created_at))).scalars().all()
+    used = len(times)
+    resets = None
+    if used >= limit:   # the oldest call that still counts leaves the 24-hour window first
+        resets = (times[used - limit] + timedelta(days=1)).isoformat() + "Z"
+    return {"used": used, "limit": limit, "left": max(0, limit - used), "resets_at": resets, "own_key": own}
 
 
 async def ai_allowed(user: User) -> None:
@@ -81,9 +101,21 @@ async def ai_allowed(user: User) -> None:
     if user.role == "admin":
         return
     await _per_minute(user, "ai", settings.RATE_AI_PER_MINUTE)
-    own_key = ai_config.personal() is not None  # on their own key the platform's daily allowance doesn't apply
-    if not own_key and settings.RATE_AI_PER_DAY > 0 and await _ai_calls_today(user) >= settings.RATE_AI_PER_DAY:
-        _refuse("ai_day", "Daily AI limit reached", 3600)
+    if ai_config.personal() is not None:   # on their own key the platform's daily allowance doesn't apply
+        return
+    if settings.RATE_AI_PER_DAY > 0 and user.role == "student":   # the daily allowance: students only
+        u = await usage(user)
+        if u["left"] == 0:
+            wait = 3600
+            if u["resets_at"]:
+                wait = int((datetime.fromisoformat(u["resets_at"][:-1]) - datetime.utcnow()).total_seconds()) + 1
+            _refuse("ai_day", "ai.dailyLimit", wait)
+
+
+async def ai_allowed_per_minute(user: User) -> None:
+    """Only the per-minute limit (for shared work such as a test's visualization, made once for everyone)."""
+    if user.role != "admin":
+        await _per_minute(user, "ai", settings.RATE_AI_PER_MINUTE)
 
 
 async def limit_ai(user: User = Depends(get_current_user)) -> User:

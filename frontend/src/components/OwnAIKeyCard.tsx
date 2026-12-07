@@ -58,7 +58,7 @@ export default function OwnAIKeyCard() {
   ]
 
   return (
-    <section className="mt-5 card p-5 sm:p-6 space-y-4" aria-labelledby="own-key-title" data-tour="own-key">
+    <section id="ai-key" className="mt-5 card p-5 sm:p-6 space-y-4 scroll-mt-24" aria-labelledby="own-key-title" data-tour="own-key">
       <div className="flex flex-wrap items-start gap-3">
         <IconTile tone="marker"><Sparkles size={19} /></IconTile>
         <div className="flex-1 min-w-[14rem]">

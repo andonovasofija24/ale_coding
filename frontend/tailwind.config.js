@@ -46,6 +46,11 @@ export default {
         'stamp-sm': '2px 2px 0 #1A2233',
       },
       keyframes: {
+        // the language menu opens from its button
+        menuIn: {
+          '0%': { transform: 'translateY(-4px) scale(.97)', opacity: '0' },
+          '100%': { transform: 'translateY(0) scale(1)', opacity: '1' },
+        },
         'marker-in': {
           '0%': { backgroundSize: '0% 100%' },
           '100%': { backgroundSize: '100% 100%' },

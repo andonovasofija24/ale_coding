@@ -1,16 +1,20 @@
 """
-Subjects (предмети) — FINKI's subjects, with the practice tasks, the person's courses and their AI practice in each.
+Subjects (предмети) — FINKI's subjects: their practice tasks (posted by the teachers), their 12-week plan (what is
+taught when — the AI tutor follows it), and each student's own AI practice. Every student practises every subject
+the same; the admin only adds subjects to the catalogue.
 
-  GET    /subjects                     every subject: tasks to practise, how many I finished, my courses of it
-  GET    /subjects/{id}                one subject: its practice tasks, my courses, my AI practice tasks
-  POST   /subjects/{id}/practice       AI makes a new practice task for me (needs my own AI key — profile)
+  GET    /subjects                     every subject: tasks to practise, how many I finished, whether I teach it
+  GET    /subjects/{id}                one subject: its tasks (by week), its plan and teachers, my AI practice tasks
+  POST   /subjects/{id}/practice       AI makes a new practice task for me (a teacher: a draft for the subject)
   DELETE /practice/{task_id}           forget one of my AI practice tasks
+  PUT    /subjects/{id}/plan           a teacher of the subject: the semester's first day, "we are at week N", the weeks
+  GET    /me/subjects                  a teacher: the subjects I teach; PUT /me/subjects (the whole list)
   POST   /admin/subjects               admin: add a subject; PUT / DELETE /admin/subjects/{id}
-  GET    /subjects/{id}/student-practice  staff of the subject: what the students practise there with their own AI key
-  GET    /practice/{task_id}/work      staff of the subject: the student's work on one of their AI practice tasks
-Electives in a student's own semesters: routers/electives.py (the admin only adds subjects to the catalogue).
+  GET    /subjects/{id}/student-practice  a teacher of the subject: what the students practise there with AI
+  GET    /practice/{task_id}/work      a teacher of the subject: the student's work on one of their AI practice tasks
 """
 import uuid
+from datetime import date
 from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -18,18 +22,16 @@ from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.security import avatar_url
 from app.core import access
 from app.core.deps import get_current_admin, get_current_user
 from app.core.language import Lang, get_language
 from app.database import get_db
-from app.models.course import Assignment, Course, CourseMember
-from app.models.electives import ElectiveChoice
 from app.models.session import Session
-from app.models.task import Subject, Task
-from app.models.user import User
+from app.models.task import Subject, SubjectTeacher, SubjectWeek, Task
+from app.models.user import User, UserProfile
 from app.schemas.task import LANGUAGES
-from app.core import permissions as P
-from app.services import ai_config, content, limits, observability, practice, spaces
+from app.services import content, curriculum, limits, observability, practice
 
 router = APIRouter(tags=["subjects"])
 
@@ -41,30 +43,15 @@ def _name(s: Subject, lang: str | None) -> str:
 def _subject_out(s: Subject, lang: str | None) -> dict:
     return {"id": str(s.id), "code": s.code, "finki_code": s.finki_code, "name": _name(s, lang), "name_mk": s.name, "name_en": s.name_en,
             "semester": s.semester, "elective": bool(s.elective), "languages": s.languages or [], "icon": s.icon, "color": s.color,
-            "description": s.description}
+            "description": s.description, "week": curriculum.week_of(s)}
 
 
-def _practice_tasks_q(user: User, staff: bool = False):
-    """Tasks to practise: public code tasks (staff also see course-only ones); never someone's AI practice."""
+def _practice_tasks_q(user: User):
+    """Tasks to practise: posted (public) code tasks — staff also see the drafts; never someone's AI practice."""
     q = select(Task).where(Task.kind == "code", Task.generated_for.is_(None))
-    if not (staff or access.is_staff(user)):
+    if not access.is_staff(user):
         q = q.where(Task.is_public.is_(True))
     return q
-
-
-async def _my_courses(db: AsyncSession, user: User) -> list[tuple[Course, CourseMember | None]]:
-    """The subject spaces I'm in (the admin: all of them) with my membership."""
-    if user.role == "admin":
-        return [(c, None) for c in (await db.execute(select(Course).where(Course.archived.is_(False)))).scalars()]
-    return list((await db.execute(select(Course, CourseMember).join(CourseMember, CourseMember.course_id == Course.id)
-                                  .where(CourseMember.user_id == user.id, Course.archived.is_(False)))).all())
-
-
-def _course_brief(c: Course, m: CourseMember | None) -> dict:
-    perms = list(P.ALL) if m is None else (m.permissions or [])
-    return {"id": str(c.id), "code": c.code, "name": c.name, "semester": c.semester,
-            "my_role": "teacher" if m is None else m.role, "permissions": perms, "template": P.template_of(perms),
-            "source": None if m is None else m.source}
 
 
 @router.get("/subjects")
@@ -79,21 +66,20 @@ async def list_subjects(db: AsyncSession = Depends(get_db), user: User = Depends
         .where(Session.user_id == user.id, Session.status == "completed").group_by(Task.subject_id))).all())
     generated = dict((await db.execute(select(Task.subject_id, func.count()).where(Task.generated_for == user.id)
                                        .group_by(Task.subject_id))).all())
-    mine_el = {c.subject_id: c.semester for c in (await db.execute(
-        select(ElectiveChoice).where(ElectiveChoice.user_id == user.id))).scalars()}
-    courses: dict = {}
-    for c, role in await _my_courses(db, user):
-        if c.subject_id:
-            courses.setdefault(c.subject_id, []).append(_course_brief(c, role))
-    space_ids = dict((await db.execute(select(Course.subject_id, Course.id).where(Course.subject_id.is_not(None)))).all())
+    started = set((await db.execute(select(Task.subject_id).join(Session, Session.task_id == Task.id)
+                                    .where(Session.user_id == user.id).distinct())).scalars())
+    mine = await access.my_subject_ids(db, user)
+    # what each subject teaches this week (its plan's current week), for the cards and "this week" on the home page
+    now = {s.id: curriculum.week_of(s) for s in subjects}
+    titles = {(w.subject_id, w.week): (w.title or "").strip() for w in (await db.execute(
+        select(SubjectWeek).where(SubjectWeek.subject_id.in_([i for i, n in now.items() if n and 1 <= n <= 12])))).scalars()}
     out = []
     for s in subjects:
         out.append({**_subject_out(s, lang), "tasks": counts.get(s.id, 0), "done": done.get(s.id, 0),
-                    "generated": generated.get(s.id, 0), "courses": courses.get(s.id, []),
-                    "space_id": str(space_ids[s.id]) if s.id in space_ids else None,
-                    "member": bool(courses.get(s.id)),     # in my studies (or I teach it): its labs and practice are mine
-                    "my_semester": mine_el.get(s.id)})   # a student's chosen elective: the semester they put it in
-    return {"subjects": out, "unsorted": counts.get(None, 0), "can_practice": ai_config.personal() is not None}
+                    "generated": generated.get(s.id, 0), "teaches": s.id in mine,
+                    "practised": s.id in started or s.id in generated,
+                    "week_title": titles.get((s.id, now[s.id]), "")})
+    return {"subjects": out, "unsorted": counts.get(None, 0), "can_practice": True}
 
 
 async def _subject(db: AsyncSession, subject_id) -> Subject:
@@ -106,15 +92,36 @@ async def _subject(db: AsyncSession, subject_id) -> Subject:
 def _task_item(t: Task, lang, progress: dict) -> dict:
     p = progress.get(t.id)
     return {"id": str(t.id), "title": content.title(t, lang), "language": t.language, "created_at": t.created_at.isoformat(),
-            "status": p[0] if p else None, "current_step": p[1] if p else None, "is_public": t.is_public}
+            "status": p[0] if p else None, "current_step": p[1] if p else None, "is_public": t.is_public,
+            "week": t.week}
+
+
+async def _plan(db: AsyncSession, s: Subject) -> dict:
+    weeks = {w.week: w for w in (await db.execute(select(SubjectWeek).where(SubjectWeek.subject_id == s.id))).scalars()}
+    now = curriculum.week_of(s)
+    return {"start_date": s.start_date.isoformat() if s.start_date else None, "week_override": s.week_override,
+            "week": now, "weeks": [{"week": n, "title": weeks[n].title if n in weeks else "",
+                                    "topics": weeks[n].topics if n in weeks else "",
+                                    "state": None if now is None else "done" if n < now else "now" if n == now else "later"}
+                                   for n in range(1, curriculum.WEEKS + 1)]}
+
+
+async def _teachers(db: AsyncSession, s: Subject) -> list[dict]:
+    rows = (await db.execute(select(User, UserProfile).join(SubjectTeacher, SubjectTeacher.user_id == User.id)
+                             .outerjoin(UserProfile, UserProfile.user_id == User.id)
+                             .where(SubjectTeacher.subject_id == s.id).order_by(User.name))).all()
+    return [{"user_id": str(u.id), "name": u.name, "title": p.title if p else "", "avatar_version": u.avatar_version,
+             "avatar_url": avatar_url(u.id, u.avatar_version)}
+            for u, p in rows]
 
 
 @router.get("/subjects/{subject_id}")
 async def subject_detail(subject_id: uuid.UUID, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user),
                          lang: Optional[Lang] = Depends(content.reader_language)):
     s = await _subject(db, subject_id)
-    staff = await access.subject_staff(db, user, s.id)
-    tasks = (await db.execute(_practice_tasks_q(user, staff).where(Task.subject_id == s.id).order_by(Task.created_at))).scalars().all()
+    teaches = await access.teaches(db, user, s.id)
+    tasks = (await db.execute(_practice_tasks_q(user).where(Task.subject_id == s.id)
+                              .order_by(Task.week.is_(None), Task.week, Task.created_at))).scalars().all()
     mine = (await db.execute(select(Task).where(Task.generated_for == user.id, Task.subject_id == s.id)
                              .order_by(Task.created_at.desc()))).scalars().all()
     ids = [t.id for t in [*tasks, *mine]]
@@ -125,12 +132,10 @@ async def subject_detail(subject_id: uuid.UUID, db: AsyncSession = Depends(get_d
             # completed wins over a later restarted session
             if progress.get(sess.task_id, ("",))[0] != "completed":
                 progress[sess.task_id] = (sess.status, sess.current_step)
-    courses = [_course_brief(c, role) for c, role in await _my_courses(db, user) if c.subject_id == s.id]
-    space = await spaces.space_of(db, s.id)
     return {**_subject_out(s, lang), "tasks": [_task_item(t, lang, progress) for t in tasks],
-            "generated": [_task_item(t, lang, progress) for t in mine], "courses": courses,
-            "space_id": str(space.id) if space else None, "member": bool(courses),
-            "can_practice": ai_config.personal() is not None, "staff": staff}
+            "generated": [_task_item(t, lang, progress) for t in mine], "plan": await _plan(db, s),
+            "teachers": await _teachers(db, s), "teaches": teaches, "staff": teaches,
+            "can_practice": True, "usage": await limits.usage(user)}
 
 
 class PracticeIn(BaseModel):
@@ -141,16 +146,20 @@ class PracticeIn(BaseModel):
 
 @router.post("/subjects/{subject_id}/practice", status_code=201)
 async def new_practice_task(subject_id: uuid.UUID, body: PracticeIn, db: AsyncSession = Depends(get_db),
-                            user: User = Depends(limits.limit_ai), lang: Lang = Depends(get_language)):
-    """AI writes a whole new task (text, starting code, solution, tests) for me in this subject — on my own key."""
-    if ai_config.personal() is None:
-        raise HTTPException(status_code=403, detail="Add your own AI key in your profile to practise with AI")
+                            user: User = Depends(get_current_user), lang: Lang = Depends(get_language)):
+    """A student practises with AI: it writes a whole new task (text, starting code, solution, tests) in this subject,
+    with what was taught so far — on the platform's key within the daily allowance, or on their own key. Students
+    only (teachers write tasks for everyone in the AI studio of the task form)."""
+    if user.role != "student":
+        raise HTTPException(status_code=403, detail="practice.studentsOnly")
     s = await _subject(db, subject_id)
     if body.language not in (s.languages or []) or body.language not in LANGUAGES:
         raise HTTPException(status_code=422, detail="This subject has no tasks in that language")
-    task = await practice.generate(db, user, s, body.language, body.level, body.topic, lang)
+    await limits.ai_allowed(user)
+    task = await practice.generate(db, user, s, body.language, body.level, body.topic, lang, for_student=True)
     observability.set_context(task_id=task.id)
-    await observability.activity("practice_generate", subject_id=s.id, title=task.title, language=body.language, level=body.level)
+    await observability.activity("practice_generate", subject_id=s.id, title=task.title, language=body.language,
+                                 level=body.level)
     return {"task_id": str(task.id), "title": task.title}
 
 
@@ -162,6 +171,70 @@ async def delete_practice_task(task_id: uuid.UUID, db: AsyncSession = Depends(ge
     await db.execute(delete(Session).where(Session.task_id == t.id))
     await db.delete(t)
     await db.commit()
+
+
+# ---------------------------------------------------------------------------
+# The plan: 12 weeks, what is taught when (the teachers of the subject)
+# ---------------------------------------------------------------------------
+
+class WeekIn(BaseModel):
+    week: int = Field(ge=1, le=curriculum.WEEKS)
+    title: str = Field("", max_length=200)
+    topics: str = Field("", max_length=3000)
+
+
+class PlanIn(BaseModel):
+    start_date: Optional[date] = None
+    week_override: Optional[int] = Field(None, ge=0, le=curriculum.WEEKS + 1)
+    weeks: list[WeekIn] = Field(default_factory=list, max_length=curriculum.WEEKS)
+
+
+@router.put("/subjects/{subject_id}/plan")
+async def save_plan(subject_id: uuid.UUID, body: PlanIn, db: AsyncSession = Depends(get_db),
+                    user: User = Depends(get_current_user)):
+    s = await _subject(db, subject_id)
+    await access.require_teaches(db, user, s.id)
+    s.start_date, s.week_override = body.start_date, body.week_override or None
+    have = {w.week: w for w in (await db.execute(select(SubjectWeek).where(SubjectWeek.subject_id == s.id))).scalars()}
+    for w in body.weeks:
+        row = have.get(w.week)
+        if row is None:
+            db.add(SubjectWeek(subject_id=s.id, week=w.week, title=w.title.strip(), topics=w.topics.strip(),
+                               updated_by=user.id))
+        elif (row.title, row.topics) != (w.title.strip(), w.topics.strip()):
+            row.title, row.topics, row.updated_by = w.title.strip(), w.topics.strip(), user.id
+    await db.commit()
+    await observability.activity("plan_save", subject_id=s.id, week=curriculum.week_of(s))
+    return await _plan(db, s)
+
+
+# ---------------------------------------------------------------------------
+# The subjects a teacher teaches (they choose them)
+# ---------------------------------------------------------------------------
+
+class MySubjectsIn(BaseModel):
+    subject_ids: list[uuid.UUID] = Field(default_factory=list, max_length=200)
+
+
+@router.get("/me/subjects")
+async def my_subjects(db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    return {"subject_ids": [str(x) for x in await access.my_subject_ids(db, user)]}
+
+
+@router.put("/me/subjects")
+async def set_my_subjects(body: MySubjectsIn, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    if user.role != "teacher":
+        raise HTTPException(status_code=403, detail="Only teachers choose the subjects they teach")
+    want = set(body.subject_ids)
+    known = set((await db.execute(select(Subject.id).where(Subject.id.in_(want)))).scalars()) if want else set()
+    have = await access.my_subject_ids(db, user)
+    for sid in have - known:
+        await db.execute(delete(SubjectTeacher).where(SubjectTeacher.user_id == user.id, SubjectTeacher.subject_id == sid))
+    for sid in known - have:
+        db.add(SubjectTeacher(user_id=user.id, subject_id=sid))
+    await db.commit()
+    await observability.activity("my_subjects", count=len(known))
+    return {"subject_ids": [str(x) for x in known]}
 
 
 class SubjectIn(BaseModel):
@@ -200,9 +273,6 @@ async def create_subject(body: SubjectIn, db: AsyncSession = Depends(get_db), _:
                    "languages": _check_langs(body.languages),
                    "elective": body.elective or body.semester is None}, position=pos)
     db.add(s)
-    await db.flush()
-    await spaces.ensure_space(db, s)            # every subject has its space
-    await spaces.sync_students(db)              # a mandatory subject: every student is in it
     await db.commit()
     await observability.activity("subject_create", subject_id=s.id, code=s.code, name=s.name)
     return _subject_out(s, "mk")
@@ -219,10 +289,6 @@ async def update_subject(subject_id: uuid.UUID, body: SubjectIn, db: AsyncSessio
         setattr(s, k, _check_langs(v) if k == "languages" else v.strip() if k == "code" else v)
     s.finki_code = (body.finki_code or "").strip() or None
     s.elective = body.elective or body.semester is None
-    space = await spaces.ensure_space(db, s)
-    space.name = s.name
-    await db.flush()
-    await spaces.sync_students(db)              # mandatory ↔ elective changes who is in it
     await db.commit()
     await observability.activity("subject_update", subject_id=s.id, code=s.code, name=s.name)
     return _subject_out(s, "mk")
@@ -232,27 +298,21 @@ async def update_subject(subject_id: uuid.UUID, body: SubjectIn, db: AsyncSessio
 async def delete_subject(subject_id: uuid.UUID, db: AsyncSession = Depends(get_db), _: User = Depends(get_current_admin)):
     s = await _subject(db, subject_id)
     code, name = s.code, s.name
-    space = await spaces.space_of(db, s.id)
-    if space is not None:
-        if (await db.execute(select(Assignment.id).where(Assignment.course_id == space.id).limit(1))).first():
-            raise HTTPException(status_code=409, detail="subject.hasAssignments")
-        await db.delete(space)
     await db.delete(s)  # the tasks keep existing, without a subject
     await db.commit()
     await observability.activity("subject_delete", subject_id=subject_id, code=code, name=name)
 
 
 # ---------------------------------------------------------------------------
-# Staff of a subject: what the students practise there with their own AI key
+# Teachers of a subject: what the students practise there with AI
 # ---------------------------------------------------------------------------
 
 @router.get("/subjects/{subject_id}/student-practice")
 async def student_practice(subject_id: uuid.UUID, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user),
                            lang: Optional[Lang] = Depends(content.reader_language)):
-    """Every student's AI practice tasks in this subject (made with their own key), with how far they got."""
+    """Every student's AI practice tasks in this subject, with how far they got."""
     s = await _subject(db, subject_id)
-    if not await access.subject_staff(db, user, s.id):
-        raise HTTPException(status_code=403, detail="Course staff access required")
+    await access.require_teaches(db, user, s.id)
     rows = (await db.execute(select(Task, User).join(User, User.id == Task.generated_for).where(
         Task.subject_id == s.id, Task.generated_for.is_not(None)).order_by(User.name, Task.created_at.desc()))).all()
     progress: dict = {}
@@ -277,8 +337,7 @@ async def practice_work(task_id: uuid.UUID, db: AsyncSession = Depends(get_db), 
     t = (await db.execute(select(Task).where(Task.id == task_id, Task.generated_for.is_not(None)))).scalar_one_or_none()
     if t is None:
         raise HTTPException(status_code=404, detail="Task not found")
-    if not await access.subject_staff(db, user, t.subject_id):
-        raise HTTPException(status_code=403, detail="Course staff access required")
+    await access.require_teaches(db, user, t.subject_id)
     sess = (await db.execute(select(Session).where(Session.task_id == t.id, Session.user_id == t.generated_for)
                              .order_by(Session.updated_at.desc()).limit(1))).scalar_one_or_none()
     student = (await db.execute(select(User).where(User.id == t.generated_for))).scalar_one()

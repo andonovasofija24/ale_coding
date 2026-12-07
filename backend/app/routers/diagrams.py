@@ -47,6 +47,7 @@ def _tests(d: dict, lang: str) -> list[dict]:
 async def diagram_draft(kind: DiagramKind = Form(...), description: str = Form("", max_length=50_000),
                         lang: Literal["mk", "en"] = Form("mk"), file: UploadFile | None = File(None),
                         _: User = Depends(get_current_staff)):
+    agent_service.uncounted()   # a teacher preparing a task: not counted in the daily allowance
     extra, images = "", None
     if file is not None and file.filename:
         data, ctype = await _read_picture(file)

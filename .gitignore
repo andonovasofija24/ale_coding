@@ -28,3 +28,4 @@ dist/
 # Систем
 .DS_Store
 Thumbs.db
+backup-*.sql

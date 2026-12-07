@@ -33,6 +33,7 @@ class TestCaseOut(BaseModel):
     expected_output: str
     is_hidden: bool
     order: int
+    viz_note: str = ""
 
     model_config = {"from_attributes": True}
 
@@ -54,12 +55,6 @@ class TranslationIn(BaseModel):
     description: str = Field("", max_length=50_000)
 
 
-class RubricItem(BaseModel):
-    id: str = Field(min_length=1, max_length=40)
-    title: str = Field(min_length=1, max_length=200)
-    points: float = Field(ge=0, le=1000)
-
-
 def _check_translations(v):
     if v is None:
         return v
@@ -69,29 +64,23 @@ def _check_translations(v):
     return v
 
 
-def _check_rubric(v):
-    if v is not None and len({r.id for r in v}) != len(v):
-        raise ValueError("rubric: criteria ids must be unique")
-    return v
-
-
 class TaskCreate(BaseModel):
     title: str
     description: str
     starter_code: str = ""
     model_solution: str = ""
     language: str = "cpp"
-    is_public: bool = True  # in the practice collection (False = only through course assignments)
+    is_public: bool = True  # published for the students (False = a draft only teachers see)
     subject_id: Optional[uuid.UUID] = None  # the FINKI subject (предмет)
+    week: Optional[int] = Field(None, ge=1, le=12)  # the week of the subject's plan it belongs to
+    viz_note: str = Field("", max_length=2000)   # the teacher's instructions for the visualizations
     test_cases: list[TestCaseCreate] = []
-    kind: Literal["code", "document", "project", "offline"] = "code"
+    kind: Literal["code"] = "code"   # every task is solved in the editor with automatic tests
     content_lang: Literal["mk", "en"] = "en"
     translations: dict[str, TranslationIn] = Field(default_factory=dict)
-    rubric: list[RubricItem] = Field(default_factory=list, max_length=30)
 
     _lang = field_validator("language")(_check_language)
     _tr = field_validator("translations")(_check_translations)
-    _rb = field_validator("rubric")(_check_rubric)
 
 
 class TaskUpdate(BaseModel):
@@ -102,19 +91,21 @@ class TaskUpdate(BaseModel):
     language: Optional[str] = None
     is_public: Optional[bool] = None
     subject_id: Optional[str] = None  # "" = no subject
-    kind: Optional[Literal["code", "document", "project", "offline"]] = None
+    week: Optional[int] = Field(None, ge=0, le=12)  # 0 = no week
+    viz_note: Optional[str] = Field(None, max_length=2000)
+    kind: Optional[Literal["code"]] = None
     content_lang: Optional[Literal["mk", "en"]] = None
     translations: Optional[dict[str, TranslationIn]] = None
-    rubric: Optional[list[RubricItem]] = Field(None, max_length=30)
 
     _lang = field_validator("language")(_check_language)
     _tr = field_validator("translations")(_check_translations)
-    _rb = field_validator("rubric")(_check_rubric)
 
 
 class SuggestTestsIn(BaseModel):
     """Admin: the task as it is in the form (it may not be saved yet)."""
     language: str
+    instructions: str = Field("", max_length=2000)   # the teacher's wishes for the tests ("negative numbers, n = 0")
+    style: Literal["", "program", "function", "query"] = ""   # how tests call the solution ('' = from the tests/language)
     description: str = Field("", max_length=50_000)
     model_solution: str = Field("", max_length=200_000)
     test_cases: list[TestCaseCreate] = Field(default_factory=list, max_length=100)
@@ -138,6 +129,8 @@ class TaskOut(BaseModel):
     language: str
     kind: str = "code"
     subject_id: Optional[uuid.UUID] = None
+    week: Optional[int] = None
+    viz_note: str = ""
     generated: bool = False  # an AI practice task made for this student
     created_at: datetime
     test_cases: list[TestCasePublic] = []
@@ -152,8 +145,6 @@ class TaskAdminOut(TaskOut):
     test_cases: list[TestCaseOut] = []
     content_lang: str = "en"
     translations: dict = {}
-    rubric: list = []
-    reference_file: Optional[dict] = None  # {"name", "size", "content_type"} of the teacher's solution file
 
     model_config = {"from_attributes": True}
 
@@ -165,6 +156,7 @@ class TaskListItem(BaseModel):
     kind: str = "code"
     is_public: bool = True
     subject_id: Optional[uuid.UUID] = None
+    week: Optional[int] = None
     created_at: datetime
 
     model_config = {"from_attributes": True}
@@ -179,16 +171,49 @@ class VizField(BaseModel):
     value: str
 
 
+class VizEntry(BaseModel):
+    key: str
+    value: str
+
+
+class VizNode(BaseModel):
+    id: str
+    label: str
+    parent: str = ""
+    side: str = "L"
+
+
+class VizPointer(BaseModel):
+    name: str
+    index: int
+
+
 class VizStructure(BaseModel):
     name: str
-    kind: str  # "stack" | "array" | "queue" | "object" | "value" | "table"
+    kind: str  # stack | array | queue | linked | object | value | table | matrix | map | tree
     type: str = ""
     items: list[str] = []
     highlight: list[int] = []
     fields: list[VizField] = []
     value: str = ""
     columns: list[str] = []      # table
-    rows: list[list[str]] = []   # table
+    rows: list[list[str]] = []   # table, matrix
+    cells: list[list[int]] = []  # matrix: [row, col] that changed / are read
+    entries: list[VizEntry] = []  # map
+    nodes: list[VizNode] = []    # tree
+    marked: list[str] = []       # tree: highlighted node ids
+    pointers: list[VizPointer] = []  # array-like: index variables pointing into it
+
+
+class VizVariable(BaseModel):
+    name: str
+    value: str
+    changed: bool = False
+
+
+class VizCondition(BaseModel):
+    expr: str
+    value: bool
 
 
 class VizFrame(BaseModel):
@@ -203,6 +228,10 @@ class VizFrame(BaseModel):
     structures: list[VizStructure] = []
     output: str = ""
     exception: str = ""
+    phase: str = ""                     # the part of the run ("loop: iteration 2 of 5")
+    variables: list[VizVariable] = []   # simple locals in scope
+    calls: list[str] = []               # call stack, outermost first
+    condition: VizCondition | None = None
 
 
 class TestVisualizationOut(BaseModel):
@@ -269,3 +298,22 @@ class RunPreviewResult(BaseModel):
 
 class RunPreviewOut(BaseModel):
     results: list[RunPreviewResult]
+
+
+class TaskDraftIn(BaseModel):
+    """A teacher's short instructions; the AI writes the task from them (nothing is saved)."""
+    instructions: str = Field(..., min_length=3, max_length=4000)
+    language: str
+    level: Literal["easy", "medium", "hard"] = "medium"
+    style: Literal["", "program", "function", "query"] = ""   # '' = the usual one for the language
+    subject_id: Optional[uuid.UUID] = None
+    week: Optional[int] = Field(None, ge=1, le=12)            # the plan's material up to this week
+    lang: Literal["mk", "en"] = "mk"                           # the language the task is written in
+    translate: bool = True                                     # also the other language (title + description)
+
+    _lang = field_validator("language")(_check_language)
+
+
+class VisualizeTestIn(BaseModel):
+    """The teacher's instructions for this one example's visualization (None = keep the ones it has)."""
+    note: Optional[str] = Field(None, max_length=2000)

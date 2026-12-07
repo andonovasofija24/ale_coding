@@ -4,7 +4,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
 from app.database import get_db
-from app.models.user import User
+from app.models.user import User, UserProfile
 from app.schemas.user import UserRegister, UserLogin, TokenResponse, UserOut
 from app.core import accounts
 from app.core.security import hash_password, verify_password, create_access_token
@@ -32,23 +32,26 @@ async def register(data: UserRegister, db: AsyncSession = Depends(get_db)):
     if kind is None:   # only the faculty's e-mails: students.finki.ukim.mk → student, finki.ukim.mk → teacher
         await observability.activity("register", ok=False, email=_mask(data.email), reason="domain")
         raise HTTPException(status_code=403, detail="auth.emailDomain")
+    if not data.name.strip():
+        raise HTTPException(status_code=422, detail="auth.nameRequired")
     user = User(
         email=data.email,
         password_hash=await run_in_threadpool(hash_password, data.password),
-        name=data.name,
+        name=data.name.strip(),
         role=kind,
     )
     db.add(user)
     await db.flush()
-    from app.services import spaces
-    await spaces.sync_students(db, user.id)    # the spaces of the mandatory subjects
+    # the basics asked at sign-up (the picture is uploaded right after, with the new token)
+    db.add(UserProfile(user_id=user.id, study_year=data.study_year if kind == "student" else None,
+                       title=data.title.strip() if kind == "teacher" else ""))
     await db.commit()
     await db.refresh(user)
     observability.set_context(user_id=user.id)
-    await observability.activity("register")
+    await observability.activity("register", account=kind)
 
     token = create_access_token({"sub": str(user.id)})
-    return TokenResponse(access_token=token, user=UserOut.model_validate(user))
+    return TokenResponse(access_token=token, user=await accounts.user_out(db, user))
 
 
 @router.post("/login", response_model=TokenResponse)
@@ -67,9 +70,9 @@ async def login(data: UserLogin, db: AsyncSession = Depends(get_db)):
     await observability.activity("login", method="password")
 
     token = create_access_token({"sub": str(user.id)})
-    return TokenResponse(access_token=token, user=UserOut.model_validate(user))
+    return TokenResponse(access_token=token, user=await accounts.user_out(db, user))
 
 
 @router.get("/me", response_model=UserOut)
-async def me(current_user: User = Depends(get_current_user)):
-    return UserOut.model_validate(current_user)
+async def me(current_user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    return await accounts.user_out(db, current_user)

@@ -1,6 +1,6 @@
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { ArrowLeft, Clock, Globe, GraduationCap, Hash, Loader2, Mail, MapPin, Pencil } from 'lucide-react'
+import { ArrowLeft, BookOpen, GraduationCap, Loader2, Mail, Pencil } from 'lucide-react'
 import { profileApi } from '../services/api'
 import { useAuth } from '../contexts/AuthContext'
 import { useLanguage } from '../i18n/LanguageContext'
@@ -39,13 +39,12 @@ export default function UserProfilePage() {
 
               <dl className="mt-5 grid sm:grid-cols-2 gap-x-6 gap-y-3 text-sm">
                 {p.email && <Fact icon={<Mail size={15} />} label={t('auth.email')}><a href={`mailto:${p.email}`} className="text-cobalt hover:underline break-all">{p.email}</a></Fact>}
-                {p.office && <Fact icon={<MapPin size={15} />} label={t('profile.office')}>{p.office}</Fact>}
-                {p.consultation_hours && <Fact icon={<Clock size={15} />} label={t('profile.hours')}>{p.consultation_hours}</Fact>}
-                {p.website && <Fact icon={<Globe size={15} />} label={t('profile.website')}><a href={p.website} target="_blank" rel="noopener noreferrer" className="text-cobalt hover:underline break-all">{p.website}</a></Fact>}
-                {p.index_number && <Fact icon={<Hash size={15} />} label={t('profile.index')}><span className="font-mono">{p.index_number}</span></Fact>}
-                {(p.study_program || p.study_year) && (
-                  <Fact icon={<GraduationCap size={15} />} label={t('profile.program')}>
-                    {[p.study_program, p.study_year ? t('profile.yearN', { n: p.study_year }) : ''].filter(Boolean).join(' · ')}
+                {p.study_year ? <Fact icon={<GraduationCap size={15} />} label={t('reg.year')}>{t('reg.yearN', { n: p.study_year })}</Fact> : null}
+                {p.subjects && p.subjects.length > 0 && (
+                  <Fact icon={<BookOpen size={15} />} label={t('profile.teaches')}>
+                    <span className="flex flex-wrap gap-1.5">
+                      {p.subjects.map((s) => <Link key={s.id} to={`/subjects/${s.id}`} className="text-cobalt hover:underline">{s.name}</Link>)}
+                    </span>
                   </Fact>
                 )}
               </dl>

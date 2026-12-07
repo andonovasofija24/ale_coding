@@ -7,8 +7,8 @@ from sqlalchemy import text
 
 from app.config import settings
 from app.database import AsyncSessionLocal
-from app.routers import auth, tasks, sessions, admin, ops, courses, users, sso, assignments, profiles, emails, materials, standings, diagrams, ai_keys, subjects, lti, electives, logs
-from app.services import ai_config, observability, reminders, submission_queue
+from app.routers import auth, tasks, sessions, admin, ops, users, sso, profiles, diagrams, ai_keys, subjects, logs
+from app.services import ai_config, observability
 from app.services.agent_service import AIUnavailable
 
 
@@ -21,20 +21,9 @@ async def lifespan(_: FastAPI):
                                 has_key=bool(cfg.api_key))
     except Exception:
         observability.log.exception("could not load AI settings; using environment defaults")
-    try:
-        from app.database import AsyncSessionLocal
-        from app.services import spaces
-        async with AsyncSessionLocal() as db:   # every subject has its space; students are in their plan's spaces
-            await spaces.ensure_all(db)
-            await spaces.sync_students(db)
-            await db.commit()
-    except Exception:
-        observability.log.exception("could not prepare the subject spaces")
     gone = await observability.prune(settings.LOG_RETENTION_DAYS)
     if gone:
         observability.log_event("old logs pruned", events=gone, days=settings.LOG_RETENTION_DAYS)
-    submission_queue.start()  # finish submissions an earlier run left in the queue
-    reminders.start()  # deadline reminders, every few minutes
     yield
 
 
@@ -55,19 +44,12 @@ app.include_router(tasks.router)
 app.include_router(sessions.router)
 app.include_router(admin.router)
 app.include_router(ops.router)
-app.include_router(courses.router)
 app.include_router(users.router)
 app.include_router(sso.router)
-app.include_router(assignments.router)
 app.include_router(profiles.router)
-app.include_router(emails.router)
-app.include_router(materials.router)
-app.include_router(standings.router)
 app.include_router(diagrams.router)
 app.include_router(ai_keys.router)
 app.include_router(subjects.router)
-app.include_router(lti.router)
-app.include_router(electives.router)
 app.include_router(logs.router)
 
 

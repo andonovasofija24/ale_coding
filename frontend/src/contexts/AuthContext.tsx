@@ -1,18 +1,22 @@
 import { createContext, useContext, useState, useEffect, ReactNode } from 'react'
 import { User } from '../types'
 import { authApi } from '../services/api'
+import { markNewcomer, OFFER_KEY, setFlag, START_KEY } from '../lib/tours'
 
 interface AuthContextType {
   user: User | null
   loading: boolean
   login: (email: string, password: string) => Promise<void>
-  register: (email: string, password: string, name: string) => Promise<void>
+  /** Sign up with the basics (the e-mail decides student / teacher); the picture is uploaded right after. */
+  register: (data: RegisterData) => Promise<void>
   logout: () => void
   /** After Microsoft sign-in: store the token and load the account. */
   loginWithToken: (token: string) => Promise<void>
   /** Reload the account (after editing the profile or the picture). */
   refreshUser: () => Promise<void>
 }
+
+export interface RegisterData { email: string; password: string; name: string; study_year?: number | null; title?: string }
 
 const AuthContext = createContext<AuthContextType | null>(null)
 
@@ -38,6 +42,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     localStorage.setItem('ale_token', token)
     const u: User = await authApi.me()
     localStorage.setItem('ale_user', JSON.stringify(u))
+    if (u.profile_complete) setFlag(OFFER_KEY)   // a new account fills in its profile first, then gets the tour
     setUser(u)
   }
 
@@ -45,13 +50,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const data = await authApi.login({ email, password })
     localStorage.setItem('ale_token', data.access_token)
     localStorage.setItem('ale_user', JSON.stringify(data.user))
+    setFlag(OFFER_KEY)   // after signing in, the tour is only offered
     setUser(data.user)
   }
 
-  const register = async (email: string, password: string, name: string) => {
-    const data = await authApi.register({ email, password, name })
+  const register = async (form: RegisterData) => {
+    const data = await authApi.register(form)
     localStorage.setItem('ale_token', data.access_token)
     localStorage.setItem('ale_user', JSON.stringify(data.user))
+    setFlag(START_KEY)   // right after signing up, the tour starts by itself
+    markNewcomer(data.user.id)
     setUser(data.user)
   }
 

@@ -1,9 +1,10 @@
 import { NavLink } from 'react-router-dom'
-import { FileCode2, Cpu, Activity, Users, Mail, School, GraduationCap, ArrowLeftRight, ScrollText } from 'lucide-react'
+import { FileCode2, Cpu, Activity, Users, ScrollText } from 'lucide-react'
 import { useLanguage } from '../i18n/LanguageContext'
 import { useAuth } from '../contexts/AuthContext'
 
-/** Tabs of the staff/admin pages. Assistants and professors see the task bank; admins also see the rest. */
+/** Tabs of the staff/admin pages. Teachers see the task bank; admins also see the rest. (Subjects are added on the
+ *  home page.) */
 export default function AdminNav() {
   const { t } = useLanguage()
   const { user } = useAuth()
@@ -11,14 +12,10 @@ export default function AdminNav() {
   const items = [
     { to: '/admin/tasks', label: t('adminNav.tasks'), icon: <FileCode2 size={15} />, end: false },
     ...(admin ? [
-      { to: '/admin/courses', label: t('adminNav.courses'), icon: <GraduationCap size={15} />, end: true },
-      { to: '/admin/electives', label: t('adminNav.electives'), icon: <ArrowLeftRight size={15} />, end: true },
       { to: '/admin/users', label: t('adminNav.users'), icon: <Users size={15} />, end: true },
       { to: '/admin/ai', label: t('adminNav.ai'), icon: <Cpu size={15} />, end: true },
       { to: '/admin/logs', label: t('adminNav.logs'), icon: <ScrollText size={15} />, end: true },
       { to: '/admin/monitoring', label: t('adminNav.monitoring'), icon: <Activity size={15} />, end: true },
-      { to: '/admin/mail', label: t('adminNav.mail'), icon: <Mail size={15} />, end: true },
-      { to: '/admin/lti', label: t('adminNav.lti'), icon: <School size={15} />, end: true },
     ] : []),
   ]
   return (

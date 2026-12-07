@@ -1241,12 +1241,42 @@ async def seed():
             print(f"Created task: {task.title}")
 
         await seed_subjects(db)
-        from app.services import spaces
         await db.flush()
-        made = await spaces.ensure_all(db)      # every subject has its space (labs, points, materials…)
-        await spaces.sync_students(db)
+        await seed_plan(db)
         await db.commit()
-        print(f"Seeding complete ({made} new subject spaces).")
+        print("Seeding complete.")
+
+
+# An example 12-week plan for Структурно програмирање (the teachers change it in the subject's "Plan" tab)
+SP_PLAN = [
+    ("Вовед во C", "структура на програма\nпроменливи и основни типови\nprintf и scanf"),
+    ("Оператори и изрази", "аритметички, релациски и логички оператори\nконверзија на типови"),
+    ("Услови", "if / else\nswitch\nтернарен оператор"),
+    ("Циклуси", "while и do-while\nfor\nbreak и continue"),
+    ("Вгнездени циклуси", "вгнездени циклуси\nцифри на број\nделители, прости броеви"),
+    ("Функции", "дефинирање и повикување функции\nпараметри и враќање вредност"),
+    ("Рекурзија", "рекурзивни функции\nфакториел, Фибоначи, НЗД"),
+    ("Низи", "еднодимензионални низи\nвнесување и печатење низа\nбарање минимум / максимум"),
+    ("Пребарување и сортирање", "линеарно и бинарно пребарување\nсортирање со меурче и селекција"),
+    ("Матрици", "дводимензионални низи\nдијагонали, редици и колони"),
+    ("Стрингови", "низи од знаци\nstring.h: strlen, strcpy, strcmp"),
+    ("Покажувачи и структури", "покажувачи и адреси\nstruct\nдинамичка меморија: malloc, free"),
+]
+
+
+async def seed_plan(db):
+    from datetime import date, timedelta
+    from sqlalchemy import select
+    from app.models.task import Subject, SubjectWeek
+    sp = (await db.execute(select(Subject).where(Subject.code == "SP"))).scalar_one_or_none()
+    if sp is None or (await db.execute(select(SubjectWeek.id).where(SubjectWeek.subject_id == sp.id))).first():
+        return
+    today = date.today()
+    year = today.year if today.month >= 9 else today.year - 1
+    first = date(year, 10, 1)
+    sp.start_date = first - timedelta(days=first.weekday())   # the Monday of the week of 1 October
+    for i, (title, topics) in enumerate(SP_PLAN, start=1):
+        db.add(SubjectWeek(subject_id=sp.id, week=i, title=title, topics=topics))
 
 
 if __name__ == "__main__":

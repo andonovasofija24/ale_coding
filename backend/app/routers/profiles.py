@@ -1,11 +1,11 @@
 """
-Profiles: picture, name, a few facts (staff: title, office, consultation hours, bio; students: index, programme).
+Profiles: picture, name and the basics asked at sign-up — a student's year of study, a teacher's title (+ a short
+bio). Nothing else is kept (data minimisation).
 
 Who sees what
-  - staff profiles (assistants, professors, admins): everyone who is signed in
-  - student profiles: the student, admins, and people who share a course with them
-  - a student's index / programme / year: the student, admins, and the staff of a course they share
-  - e-mail: as above, plus everyone allowed to see the profile when the person chose "show my e-mail"
+  - teachers' and admins' profiles: everyone who is signed in (with the subjects they teach)
+  - a student's profile: the student, teachers and admins
+  - e-mail: the person, admins; others only when the person chose "show my e-mail"
 
 Routes
   GET/PUT /profile                 my profile
@@ -21,14 +21,14 @@ from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
-from sqlalchemy import and_, select
-from sqlalchemy.orm import aliased
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import get_current_user
 from app.core.security import avatar_signature, avatar_url, hash_password, verify_password
 from app.database import get_db
-from app.models.course import Course, CourseMember
+from app.core import accounts
+from app.models.task import Subject, SubjectTeacher
 from app.models.user import User, UserProfile
 
 router = APIRouter(tags=["profiles"])
@@ -41,14 +41,8 @@ class ProfileIn(BaseModel):
     name: str = Field(min_length=1, max_length=255)
     title: str = Field("", max_length=120)
     bio: str = Field("", max_length=3000)
-    office: str = Field("", max_length=120)
-    consultation_hours: str = Field("", max_length=300)
-    website: str = Field("", max_length=300)
-    index_number: str = Field("", max_length=30)
-    study_program: str = Field("", max_length=200)
     study_year: Optional[int] = Field(None, ge=1, le=6)
     show_email: bool = True
-    email_reminders: bool = True
 
 
 class PasswordIn(BaseModel):
@@ -64,41 +58,34 @@ def _staff(u: User) -> bool:
     return u.role != "student"
 
 
-async def _relation(db: AsyncSession, viewer: User, target: User) -> tuple[bool, bool]:
-    """(shares a course, viewer is staff in a course they share). Every student is in the spaces of the mandatory
-    subjects, so two students who are both there only through their study plan aren't "classmates" for this — only
-    when the admin or Moodle put one of them in (a real class), or a teacher is involved."""
-    if viewer.id == target.id:
-        return True, True
-    me, them = aliased(CourseMember), aliased(CourseMember)
-    rows = (await db.execute(
-        select(me.role, me.source, them.role, them.source).join(them, and_(them.course_id == me.course_id, them.user_id == target.id))
-        .join(Course, Course.id == me.course_id).where(me.user_id == viewer.id)
-    )).all()
-    shared = [r for r in rows if "teacher" in (r[0], r[2]) or not (r[1] == "plan" and r[3] == "plan")]
-    return bool(shared), any(r[0] == "teacher" for r in shared)
+async def _teaches(db: AsyncSession, u: User) -> list[dict]:
+    rows = (await db.execute(select(Subject).join(SubjectTeacher, SubjectTeacher.subject_id == Subject.id)
+                             .where(SubjectTeacher.user_id == u.id).order_by(Subject.name))).scalars().all()
+    return [{"id": str(x.id), "name": x.name, "code": x.finki_code or x.code} for x in rows]
 
 
-def _out(u: User, p: UserProfile | None, *, email: bool, student_facts: bool) -> dict:
+def _out(u: User, p: UserProfile | None, *, email: bool) -> dict:
     p = p or UserProfile()
     out = {
         "id": str(u.id), "name": u.name, "role": u.role, "avatar_url": avatar_url(u.id, u.avatar_version),
         "email": u.email if email else None, "bio": p.bio or "",
     }
     if _staff(u):
-        out.update({"title": p.title or "", "office": p.office or "", "consultation_hours": p.consultation_hours or "",
-                    "website": p.website or ""})
-    elif student_facts:
-        out.update({"index_number": p.index_number or "", "study_program": p.study_program or "", "study_year": p.study_year})
+        out["title"] = p.title or ""
+    else:
+        out["study_year"] = p.study_year
     return out
 
 
 @router.get("/profile")
 async def my_profile(db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
     p = await _profile(db, user.id)
-    out = _out(user, p, email=True, student_facts=True)
-    out.update({"show_email": p.show_email if p else True, "email_reminders": p.email_reminders if p else True,
-                "auth_provider": user.auth_provider, "email": user.email})
+    out = _out(user, p, email=True)
+    out.update({"show_email": p.show_email if p else True, "auth_provider": user.auth_provider, "email": user.email,
+                "study_year": p.study_year if p else None, "title": p.title if p else "",
+                "profile_complete": await accounts.profile_complete(db, user)})
+    if user.role == "teacher":
+        out["subjects"] = await _teaches(db, user)
     return out
 
 
@@ -109,12 +96,11 @@ async def update_profile(body: ProfileIn, db: AsyncSession = Depends(get_db), us
         p = UserProfile(user_id=user.id)
         db.add(p)
     user.name = body.name.strip()
-    p.bio, p.show_email, p.email_reminders = body.bio.strip(), body.show_email, body.email_reminders
+    p.bio, p.show_email = body.bio.strip(), body.show_email
     if _staff(user):
-        p.title, p.office = body.title.strip(), body.office.strip()
-        p.consultation_hours, p.website = body.consultation_hours.strip(), body.website.strip()
+        p.title = body.title.strip()
     else:
-        p.index_number, p.study_program, p.study_year = body.index_number.strip(), body.study_program.strip(), body.study_year
+        p.study_year = body.study_year
     await db.commit()
     return await my_profile(db, user)
 
@@ -163,13 +149,14 @@ async def user_profile(user_id: uuid.UUID, db: AsyncSession = Depends(get_db), v
     target = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
     if target is None:
         raise HTTPException(status_code=404, detail="User not found")
-    shares, staff_of = await _relation(db, viewer, target)
-    admin = viewer.role == "admin"
-    if not (_staff(target) or shares or admin):
+    me, admin = viewer.id == target.id, viewer.role == "admin"
+    if not (_staff(target) or _staff(viewer) or me):
         raise HTTPException(status_code=404, detail="User not found")
     p = await _profile(db, target.id)
-    sees_all = admin or staff_of
-    return _out(target, p, email=sees_all or (p.show_email if p else True), student_facts=sees_all)
+    out = _out(target, p, email=me or admin or (p.show_email if p else True))
+    if target.role == "teacher":
+        out["subjects"] = await _teaches(db, target)
+    return out
 
 
 @router.get("/users/{user_id}/avatar")

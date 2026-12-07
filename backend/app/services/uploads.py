@@ -1,12 +1,10 @@
 """
-Uploaded files (document and project submissions, teachers' reference solutions).
+Uploaded files (a picture or PDF of a diagram, read by the AI into the diagram editor).
 
 Safety rules
   - the type is decided by the file's content (magic bytes / zip structure), never by its name or the type the
     browser claims; anything else is refused
   - size limits are enforced while reading (a huge upload is cut off, not read into memory)
-  - zips are only ever *read* for viewing — never extracted to disk, never executed; entries with absolute
-    paths, "..", or symlinks are refused, and the number/total size of entries is limited (zip bombs)
   - files are served with Content-Disposition and nosniff, so a browser never runs them as a page
 """
 import io
@@ -19,10 +17,6 @@ from fastapi import HTTPException, UploadFile
 from fastapi.responses import Response
 
 MB = 1024 * 1024
-LIMITS = {"document": 20 * MB, "project": 50 * MB}
-ZIP_MAX_ENTRIES = 3000
-ZIP_MAX_TOTAL = 300 * MB          # uncompressed
-VIEW_MAX = 1 * MB                 # largest file shown as text in the browser
 
 PDF, PNG, JPEG, ZIP = "application/pdf", "image/png", "image/jpeg", "application/zip"
 DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
@@ -95,36 +89,6 @@ def detect_document(data: bytes) -> str | None:
     return None
 
 
-def check_project_zip(data: bytes) -> zipfile.ZipFile:
-    zf = _zip(data)
-    if zf is None or not data.startswith(b"PK"):
-        raise HTTPException(status_code=422, detail="Upload the project as a .zip file")
-    infos = zf.infolist()
-    if len(infos) > ZIP_MAX_ENTRIES:
-        raise HTTPException(status_code=422, detail="The zip has too many files")
-    if sum(i.file_size for i in infos) > ZIP_MAX_TOTAL:
-        raise HTTPException(status_code=422, detail="The zip is too large when unpacked")
-    for i in infos:
-        name = i.filename.replace("\\", "/")
-        if name.startswith("/") or re.match(r"^[A-Za-z]:", name) or ".." in name.split("/"):
-            raise HTTPException(status_code=422, detail="The zip contains unsafe paths")
-        if (i.external_attr >> 16) & 0o170000 == 0o120000:
-            raise HTTPException(status_code=422, detail="The zip contains links")
-    return zf
-
-
-async def read_checked(file: UploadFile, kind: str) -> tuple[bytes, str]:
-    """(bytes, content type) of an upload for a "document" or "project" task, or an HTTP error."""
-    data = await read_limited(file, LIMITS[kind])
-    if kind == "project":
-        check_project_zip(data)
-        return data, ZIP
-    t = detect_document(data)
-    if t is None:
-        raise HTTPException(status_code=422, detail="Use a PDF, Word, PowerPoint, LibreOffice, picture or text file")
-    return data, t
-
-
 def safe_name(name: str | None) -> str:
     base = (name or "file").replace("\\", "/").rsplit("/", 1)[-1]
     base = unicodedata.normalize("NFC", base)
@@ -147,27 +111,3 @@ def file_response(data: bytes, content_type: str, name: str, inline: bool = Fals
 # ---------------------------------------------------------------------------
 # Project zips: listing and reading single files (for the review page)
 # ---------------------------------------------------------------------------
-
-def zip_tree(data: bytes) -> list[dict]:
-    zf = check_project_zip(data)
-    return [{"path": i.filename.replace("\\", "/"), "size": i.file_size}
-            for i in zf.infolist() if not i.is_dir() and not i.filename.startswith("__MACOSX/")]
-
-
-def zip_entry(data: bytes, path: str) -> dict:
-    zf = check_project_zip(data)
-    info = next((i for i in zf.infolist() if i.filename.replace("\\", "/") == path and not i.is_dir()), None)
-    if info is None:
-        raise HTTPException(status_code=404, detail="File not found in the zip")
-    if info.file_size > VIEW_MAX:
-        return {"path": path, "size": info.file_size, "text": None, "reason": "too_large"}
-    with zf.open(info) as f:
-        raw = f.read(VIEW_MAX + 1)
-    if not _is_text(raw):
-        try:  # Windows-1251 (Cyrillic) source files from older editors
-            if b"\x00" not in raw:
-                return {"path": path, "size": info.file_size, "text": raw.decode("cp1251"), "reason": None}
-        except UnicodeDecodeError:
-            pass
-        return {"path": path, "size": info.file_size, "text": None, "reason": "binary"}
-    return {"path": path, "size": info.file_size, "text": raw.decode("utf-8"), "reason": None}

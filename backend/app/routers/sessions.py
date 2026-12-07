@@ -16,7 +16,7 @@ from app.schemas.session import (
 from app.core.deps import get_current_user
 from app.core.language import Lang, get_language
 from app.core import access
-from app.services import agent_service, code_runner_client, diagrams, exam, grading, limits, observability
+from app.services import agent_service, code_runner_client, curriculum, diagrams, grading, limits, observability
 
 router = APIRouter(prefix="/sessions", tags=["sessions"])
 
@@ -183,9 +183,9 @@ async def start_session(
         if session:
             return SessionOut.model_validate(session)
 
-    # A new session asks the AI for the first step — not allowed while an assignment turns the tutor off.
-    await exam.require_full_ai(db, current_user, task)
+    # A new session asks the AI for the first step (within what the subject has taught so far)
     await limits.ai_allowed(current_user)
+    await curriculum.use_for_task(db, task)
 
     # "Write another solution": one of the ways offered when the last solution was finished, from the starter code
     approach, previous = "", None
@@ -342,7 +342,7 @@ async def check_step(
     # Load task for requirements context
     task_result = await db.execute(select(Task).where(Task.id == session.task_id))
     task = task_result.scalar_one()
-    await exam.require_full_ai(db, current_user, task)
+    await curriculum.use_for_task(db, task)
 
     # Count prior attempts for this step
     attempts_result = await db.execute(
@@ -461,7 +461,7 @@ async def get_hint(
         raise HTTPException(status_code=400, detail="No active step")
 
     task = (await db.execute(select(Task).where(Task.id == session.task_id))).scalar_one()
-    await exam.require_full_ai(db, current_user, task)
+    await curriculum.use_for_task(db, task)
     hint = await agent_service.get_hint(
         step_title=current_step.title,
         step_description=current_step.description,
@@ -550,7 +550,7 @@ async def explain_errors(
 ):
     observability.set_context(task_id=task_id)
     task = await access.require_task_access(db, current_user, task_id)
-    await exam.require_full_ai(db, current_user, task)
+    await curriculum.use_for_task(db, task)
 
     explanation = await agent_service.explain_test_errors(
         student_code=body.code,

@@ -36,7 +36,7 @@ export default function LogView({ mode, courseId, compact = false }: { mode: Mod
   const params: LogParams = { kind: kind || undefined, span, operation: operation || undefined, q: query || undefined }
   const fetchPage = (before?: number) => {
     const p = { ...params, before }
-    return mode === 'admin' ? logsApi.admin(p) : mode === 'course' ? logsApi.course(courseId!, p) : logsApi.mine(p)
+    return mode === 'admin' ? logsApi.admin(p) : logsApi.mine(p)
   }
   const { data, isLoading, fetchNextPage, hasNextPage, isFetchingNextPage, isFetching } = useInfiniteQuery<LogPage>({
     queryKey: ['logs', mode, courseId, params],
@@ -151,7 +151,7 @@ function Details({ x, mode }: { x: LogItem; mode: Mode }) {
   ]
   if (x.user) rows.push([t('log.d.user'), `${x.user.name} · ${x.user.email}`])
   if (x.task) rows.push([t('log.d.task'), <Link key="t" to={`/tasks/${x.task.id}`} className="text-cobalt hover:underline">{x.task.title}</Link>])
-  if (x.course) rows.push([t('log.d.course'), <Link key="c" to={`/courses/${x.course.id}`} className="text-cobalt hover:underline">{x.course.code} · {x.course.name}</Link>])
+  if (x.course) rows.push([t('log.d.course'), <Link key="c" to="/" className="text-cobalt hover:underline">{x.course.code} · {x.course.name}</Link>])
   if (x.language) rows.push([t('log.d.language'), x.language])
   if (x.duration_ms) rows.push([t('log.d.duration'), fmtMs(x.duration_ms)])
   if (mode === 'admin') {

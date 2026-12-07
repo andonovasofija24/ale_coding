@@ -1,5 +1,5 @@
-"""Admin: user accounts and their type (student | teacher | admin). What a teacher may do is set per subject
-(course members' permissions), not here."""
+"""Admin: user accounts and their type (student | teacher | admin) — set by the e-mail at sign-up; the admin can
+change it by hand."""
 import uuid
 from typing import Literal, Optional
 
@@ -51,9 +51,6 @@ async def set_role(user_id: uuid.UUID, body: RoleIn, db: AsyncSession = Depends(
     old = u.role
     new = "teacher" if body.role in ("assistant", "professor") else body.role
     u.role = new
-    from app.services import spaces
-    await db.flush()
-    await spaces.sync_students(db, u.id)       # a student is in the spaces of their plan; others are not
     await db.commit()
     from app.services import observability
     await observability.activity("user_role", member=u.id, email=u.email, old=old, new=new)

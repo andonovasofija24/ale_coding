@@ -1,12 +1,10 @@
 """
 Logs: everything the platform records in `events` — AI calls (steps, hints, visualisation, explanations, the
-grading tutor, task generation…), test runs, and what people do (activity: sign-ins, sessions, steps checked,
-submissions, grades, comments, electives, admin changes, LTI launches), plus rate limits and audits.
+task generation…), test runs, and what people do (activity: sign-ins, sessions, steps checked, practice tasks,
+plans, admin changes), plus rate limits and audits.
 
   GET /admin/logs            admin: all of it, with filters and paging (newest first; ?before=<id> for more)
   GET /admin/logs.csv        admin: the same as a CSV file (up to 20 000 rows)
-  GET /courses/{id}/logs     the professor / assistants: what happened in the course, and the course's students'
-                             own practice in its subject
   GET /me/activity           a person's own activity (no model / token / request details)
 
 Old events are deleted at start-up after LOG_RETENTION_DAYS (default 180; 0 keeps everything).
@@ -25,7 +23,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core import access
 from app.core.deps import get_current_admin, get_current_user
 from app.database import get_db
-from app.models.course import Course, CourseMember
 from app.models.ops import Event
 from app.models.task import Task
 from app.models.user import User
@@ -67,22 +64,21 @@ def _filters(q, *, kind: Optional[str], operation: Optional[str], ok: Optional[b
 
 
 def _base():
-    return (select(Event, User, Task, Course)
+    return (select(Event, User, Task)
             .outerjoin(User, User.id == Event.user_id)
-            .outerjoin(Task, Task.id == Event.task_id)
-            .outerjoin(Course, Course.id == Event.course_id))
+            .outerjoin(Task, Task.id == Event.task_id))
 
 
 def _iso(d: Optional[datetime]) -> Optional[str]:
     return d.isoformat() + "Z" if d else None
 
 
-def _row(e: Event, u: Optional[User], t: Optional[Task], c: Optional[Course], full: bool) -> dict:
+def _row(e: Event, u: Optional[User], t: Optional[Task], full: bool) -> dict:
     out = {"id": e.id, "at": _iso(e.created_at), "kind": e.kind, "operation": e.operation, "ok": e.ok,
            "duration_ms": e.duration_ms, "language": e.prog_language or None,
            "user": {"id": str(u.id), "name": u.name, "email": u.email, "role": u.role} if u else None,
            "task": {"id": str(t.id), "title": t.title} if t else None,
-           "course": {"id": str(c.id), "code": c.code, "name": c.name} if c else None,
+           "course": None,
            "session_id": str(e.session_id) if e.session_id else None,
            "extra": e.extra or {}, "error": (e.error or "")[:500] if full else ((e.error or "")[:160] or None)}
     if full:
@@ -163,36 +159,15 @@ async def admin_logs_csv(kind: Optional[str] = None, operation: Optional[str] = 
     w = csv.writer(buf)
     w.writerow(["id", "time (UTC)", "kind", "operation", "ok", "duration ms", "user", "email", "role", "course",
                 "task", "language", "model", "input tokens", "output tokens", "details", "error", "request id"])
-    for e, u, t, c in rows:
+    for e, u, t in rows:
         details = "; ".join(f"{k}={v}" for k, v in (e.extra or {}).items())
         w.writerow([e.id, e.created_at.isoformat(timespec="seconds"), e.kind, e.operation, "yes" if e.ok else "no",
-                    e.duration_ms, u.name if u else "", u.email if u else "", u.role if u else "", c.code if c else "",
+                    e.duration_ms, u.name if u else "", u.email if u else "", u.role if u else "", "",
                     t.title if t else "", e.prog_language, e.model, e.input_tokens, e.output_tokens, details,
                     (e.error or "")[:500], e.request_id])
     name = f"ale-logs-{datetime.utcnow():%Y%m%d-%H%M}.csv"
     return Response("﻿" + buf.getvalue(), media_type="text/csv; charset=utf-8",
                     headers={"Content-Disposition": f'attachment; filename="{name}"'})
-
-
-@router.get("/courses/{course_id}/logs")
-async def course_logs(course_id: uuid.UUID, kind: Optional[str] = None, operation: Optional[str] = None,
-                      ok: Optional[bool] = None, span: Optional[str] = "7d", user_id: Optional[uuid.UUID] = None,
-                      q: str = "", before: Optional[int] = None, limit: int = Query(100, ge=1, le=300),
-                      db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
-    """What happened in the course (assignments, submissions, grades, its AI calls and test runs), and its
-    students' own practice in the course's subject — for the professor and the assistants."""
-    course, _ = await access.load_course(db, user, course_id, "activity.view")
-    students = select(CourseMember.user_id).where(CourseMember.course_id == course.id)
-    scope = Event.course_id == course.id
-    if course.subject_id:
-        practice = and_(Event.course_id.is_(None), Event.user_id.in_(students), Task.subject_id == course.subject_id)
-        scope = or_(scope, practice)
-    query = _filters(_base().where(scope), kind=kind if kind != "audit" else None, operation=operation, ok=ok,
-                     span=span, since=None, until=None, user_id=user_id, course_id=None, task_id=None, search=q)
-    query = query.where(Event.kind.in_(["ai", "tests", "activity", "limit"]))
-    roles = {str(uid): r for uid, r in (await db.execute(select(CourseMember.user_id, CourseMember.role).where(
-        CourseMember.course_id == course.id))).all()}
-    return await _page(db, query, before, limit, full=False, roles=roles)
 
 
 @router.get("/me/activity")

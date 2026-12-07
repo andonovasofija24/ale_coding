@@ -181,10 +181,7 @@ async def sso_callback(request: Request, db: AsyncSession = Depends(get_db)):
                     password_hash="!microsoft",  # not a valid hash: password login is impossible
                     role=kind, auth_provider="microsoft")
         db.add(user)
-        await db.flush()
-        from app.services import spaces
-        await spaces.sync_students(db, user.id)    # a student: the spaces of their study plan
-        await db.commit()
+        await db.commit()    # the basics (picture, year / title) are asked for in the app before anything else
         await db.refresh(user)
         observability.log_event("sso_user_created", user_id=str(user.id))
     # The token goes to the app in the URL fragment: fragments are not sent to servers or written to logs.

@@ -1,6 +1,7 @@
 # ALE — Adaptive Learning Environment
 
-An AI-guided coding practice platform for undergraduate programming courses (C++).
+An AI-guided practice platform for FINKI's programming subjects: tasks with automatic tests, an AI tutor that guides
+step by step and follows each subject's weekly plan, and visualisations of how the code runs.
 
 ## Services
 
@@ -8,7 +9,7 @@ An AI-guided coding practice platform for undergraduate programming courses (C++
 |---|---|---|
 | Frontend | 3000 | React student + admin UI |
 | Backend | 8000 | FastAPI REST API |
-| Code Runner | 8001 (internal) | C++ sandbox execution |
+| Code Runner | 8001 (internal) | sandbox execution (C, C++, Java, Python, SQL, web, DevOps…) |
 | PostgreSQL | 5432 | Database |
 
 ## Quick Start
@@ -47,102 +48,94 @@ The agent uses **GPT-4o** via OpenAI and has three capabilities:
 2. **Step evaluation** — on "Check Step", evaluates student code against current step criteria → pass/fail + feedback
 3. **Hints** — targeted guidance without revealing the answer
 
-## Student Flow
+## Accounts
 
-1. Register / Login
-2. Pick a task from the list
-3. Click **Start Session** → AI generates a step-by-step plan
-4. Write code in Monaco editor
-5. **Check Step** → AI evaluates, gives feedback
-6. **Hint** → AI gives a nudge without the answer
-7. **Run All Tests** → runs all (including hidden) test cases
-8. Progress through all steps to complete the task
-
-## Admin Flow
-
-1. Login with admin account
-2. Go to **Admin** → **Manage Tasks**
-3. Create task: title, description (Markdown), starter code, model solution, test cases
-4. Test cases can be `code_sample` (snippet inserted into main) or `stdin_stdout`
-5. Mark test cases as hidden to use them for grading but not show to students
-
-## courses.finki (Moodle) — LTI 1.3
-
-ALE works as an external tool inside the faculty's Moodle: people open it from their Moodle course and are signed
-in without a password, land in the linked subject's space with their Moodle role (teacher / student), and
-points go back into Moodle's gradebook.
-
-**Register (once, ALE admin + Moodle admin)**
-
-1. ALE: *Administration → courses.finki (LTI) → New registration link* (valid 7 days, one use).
-2. Moodle: *Site administration → Plugins → Activity modules → External tool → Manage tools*, paste the link into
-   *Tool URL*, click *Add LTI Advantage*, then *Activate* the new "ALE" tool.
-   Recommended in the tool's settings: *Tool configuration usage* — "Show in activity chooser and as a preconfigured
-   tool"; *Default launch container* — "New window" (or "Embed" on HTTPS).
-3. No dynamic registration? Use *configure a tool manually* with the values shown on the same ALE page and add the
-   platform there (Moodle address, Client ID, Deployment ID).
-
-**In a course (teacher)**
-
-1. In the Moodle course add the activity *ALE* and click *Select content*. The first time, ALE asks which subject this
-   Moodle course is (the subject with the same name is suggested).
-2. Choose a link to the whole course and/or assignments: each assignment becomes a Moodle activity with its own grade
-   column.
-3. ALE → course → *Students* (or *Grades*): *Pull participants* (everyone from Moodle with their role) and *Send grades*.
-   *Publish grades* on an assignment also sends them.
-
-Only published assignments whose points students may already see are sent. Moodle can raise a person's course role
-in ALE, never lower one, and never changes a role the admin set (locked). Moodle sends only Instructor / Learner: see *Roles* below.
-
-Standards: LTI 1.3 Core, Deep Linking 2.0, Assignment and Grade Services 2.0, Names and Role Provisioning 2.0,
-Dynamic Registration 1.0. Tested with Moodle 4.5.
-
-## Subjects, accounts and permissions
-
-There are no courses to make: **every subject has one space** (its labs, colloquia, homework, points, final grades,
-materials, mail and the Moodle link). Accounts are only **student**, **teacher** and **admin**, and the e-mail decides
-which: `…@students.finki.ukim.mk` signs up as a student, `…@finki.ukim.mk` as a teacher with **no permissions** until
-the admin adds them to a subject; other e-mails cannot sign up (`STUDENT_EMAIL_DOMAINS` / `TEACHER_EMAIL_DOMAINS`).
-The admin can still change an account by hand (e.g. a student-лаборант keeps a student account and gets the лаборант's
-permissions in one subject).
-
-**Estimated grade.** ALE is for practice, so each student sees their estimated grade at once (in the subject's header
-and under *Standing*): every point they may already see counts, also of labs and colloquia still open; a part with no
-points yet comes from their practice. The real grade is entered later by a teacher with *final grades*.
+Signing up asks for the basics: **name, profile picture**, and the **year of study** (students) or the **title**
+(teachers). The e-mail decides the account: `…@students.finki.ukim.mk` is a student, `…@finki.ukim.mk` a teacher;
+other e-mails cannot sign up (`STUDENT_EMAIL_DOMAINS` / `TEACHER_EMAIL_DOMAINS`). An account without the basics (e.g.
+made with Microsoft sign-in) is asked for them first (*/welcome*). The tour starts by itself only after signing up;
+after any other sign-in ALE offers it, and it is always under *Guide*.
 
 | Who | What they do |
 |---|---|
-| **Admin** | Everything. Manages the subjects (the FINKI catalogue), users, AI, mail, LTI, and in *Administration → Teachers* adds the teachers to each subject and ticks what each of them may do there. |
-| **Teacher** | In each subject only what the admin ticked for them (below). A teacher of one subject is nobody in another. |
-| **Student** | Is in the spaces of their studies on their own: **every mandatory subject** and **the electives they chose** (dropping an elective takes them out). There they do the labs and colloquia and practise with the teachers' practice tasks ("the higher level"). In any other subject only the public tasks and AI practice on their own key. The admin or Moodle can add a student to any subject. |
+| **Admin** | Adds subjects to the catalogue; AI provider and key, users, logs, monitoring. |
+| **Teacher** | Chooses the subjects they teach (home page or profile). For those subjects: posts tasks, keeps the 12-week plan, sees what students practise there with AI. Can practise any subject. |
+| **Student** | Practises **every subject** on the same level: the teachers' tasks, their own AI tasks, the tutor, hints, other solutions, visualisations. |
 
-**Permissions of a teacher in a subject** (like Moodle's capabilities): labs and practice — *see / make and edit (and
-their type) / enter points, attendance, comments*; colloquia, exams, homework — *see / set up / enter points*; points
-and grades — *see all points and the standing / final grades / grading rules*; and *see the people, upload materials,
-send mail, see the subject's logs, see the students' own AI practice*. The buttons **Like a professor / an assistant / a
-лаборант** only tick the boxes (professor: all; assistant: all but final grades and grading rules; лаборант: the labs
-and the students' practice) — any box can then be changed one by one, nothing else is stored.
+## AI allowance
 
-**Grading tutor.** On the grading page, *Grading tutor* asks the AI for a suggestion: points (or rubric scores), what
-is good, the issues by line (each can become a code comment) and a comment for the student. Nothing is saved until
-the grader saves the points.
+Students' AI runs on the platform's key (the admin's), up to **`RATE_AI_PER_DAY` requests per student per 24 h**
+(default **100**). When they are used up, solving stops with a message: wait (the time it frees up is shown) or add
+your own key in *Profile → Your own AI key*. With their own key a student has no daily limit — also on the teachers'
+tasks, which saves the platform's key. The teachers' visualizations don't count. **Teachers and admins have no daily
+limit** (only the per-minute one). *Practise with AI* (an AI task of one's own) is for students; teachers write tasks
+for everyone in the AI studio of the task form.
 
-**Roles from courses.finki (LTI).** Moodle sends only *Instructor* / *Learner* (+ *Administrator*): Learner → student,
-Instructor → a teacher with the assistant's boxes ticked, Instructor#Grader → the лаборант's, Administrator → the
-professor's. The admin links a Moodle course to a subject's space (a teacher of the subject can link it too). What the
-admin sets is **locked** (🔒 in *Students*) — Moodle never changes it (click the lock to let Moodle add permissions
-again); Moodle can only add, never take away.
+**Teachers preparing tasks** — the AI studio (writing the task, suggesting tests, translating, a diagram) and the
+visualizations — run on the key the teacher picks: **their own** (the platform pays nothing) or **the platform's**.
+The choice is sent as the header `X-AI-Key: platform`; without it a saved own key is used.
+
+## Subjects and the 12-week plan
+
+Each subject is organised in **12 weeks** (one semester). Its teachers write what is taught each week (title + topics)
+and set the semester's **start date**; the current week follows from the date (or a teacher sets it by hand when the
+class is ahead or behind). Tasks can belong to a week, and the subject page groups them by week with the current week
+marked.
+
+**The tutor follows the plan.** Every AI prompt for a task of the subject (steps, checks, hints, explanations, better
+solution, practice tasks) carries the course progress: the weeks taught so far and the rest. The **first solution uses
+only material taught so far**; later material may be mentioned, but only as a second solution (*Other solutions*).
+AI practice tasks are written to be solvable with the material covered.
+
+## Writing tasks with AI (teachers)
+
+At the top of the task form the **AI studio** works in three steps:
+
+1. **Task and code** — the teacher writes short instructions (what to practise, constraints), picks the language,
+   level and how the solution is checked (a whole program reading input, or functions / classes); the AI writes the
+   **title, description (Markdown), starter code and model solution**, and the translation into the other language.
+   It uses only the subject's material up to the chosen week of the plan. Nothing is saved until the teacher saves.
+2. **Tests** — added by hand, or suggested by the AI following the teacher's wishes ("n = 0, negative numbers");
+   each suggestion is run on the model solution at once.
+3. **Visualization** — the teacher's instructions for what the visualization should show and stress ("follow the
+   variable sum"); stored with the task and used when its visualizations are made (changing them makes them again).
+
+None of it counts in anyone's daily AI allowance; it runs on the key the teacher chose (their own or the platform's).
+
+## Visualisations
+
+The teacher makes the visualisations of a task's visible (example) tests **once, in Macedonian and English** — in the
+task form (also for a draft), or by publishing (the missing ones are made then) — on the key they chose. They are
+stored in the database (`test_visualizations`, one per test and language) and every student sees the same ones at
+once, free; students never make one (until it is made they see "not prepared yet"). A visualisation is made again
+only when the test, the task or the teacher's instructions change. Each one can be downloaded as **one
+self-contained HTML file** (`/admin/tasks/{id}/test-cases/{tc}/visualization.html?lang=mk|en`) that opens in any
+browser, offline, without ALE.
+
+**Draft or published.** A new task is a draft (only teachers see it). The form has two ways out: *Save as draft*
+and *Publish for students* — publishing opens once all three phases are done (task and code; at least one test; every
+example visualised). The AI waits for the teacher's instructions: tests are suggested only after they say what the
+tests should cover, and the examples are visualised only after they write the instructions for the visualisation.
+In step 3 the teacher sees the examples, visualises them all with one button (a new task is saved as a draft first),
+looks at each one and downloads it as HTML. One example's visualisation can be changed with its own instruction (e.g.
+something forgotten; kept with the test, `test_cases.viz_note`) and made again; tests can be edited and deleted —
+before and after publishing. A published task
+can go back to a draft.
+
+**See as a student.** Before publishing, the teacher opens the whole task exactly as students will see it (text,
+starter code, examples and their visualisations); a new task is saved as a draft for that. Frames show the line, an explanation and *why*, the **phase** (e.g.
+"loop: iteration 2 of 5"), the **condition** just evaluated (true / false), the **call stack**, the **variables**
+(changed ones marked) and the data structures: arrays / queues / stacks with **index pointers** (i, j, lo, hi), linked
+lists, **matrices** (cells read / written), **maps**, **trees**, objects and SQL tables.
 
 ## Logs
 
 *Administration → Logs* shows everything the platform records, newest first: **AI calls** (tutor steps and checks,
-hints, explanations, visualisations, the grading tutor, generated tasks — with model, tokens, duration), **test runs**
+hints, explanations, visualisations, generated tasks — with model, tokens, duration), **test runs**
 (passed / total, language), and **activity** — sign-ins (also failed ones; an unknown e-mail is masked), tutor
-sessions, steps checked, finished tasks, submissions, points, published points, comments, attendance, assignments,
-courses and people, electives and requests, LTI launches, grading rules, final grades, subject and role changes.
+sessions, steps checked, finished tasks, subjects chosen, plans saved, subject and role changes.
 Filter by kind, period, operation or person; *Live* refreshes every 5 s; *CSV* exports up to 20 000 lines; a line opens
-its details. The professor and assistants see the course's activity in the course (*Activity* tab, incl. the students'
-own practice in the subject); everyone sees their own in *Profile → My activity*. Logs older than
+its details. Everyone sees their own in *Profile → My activity*. Logs older than
 `LOG_RETENTION_DAYS` (default 180, `0` = keep) are deleted at start-up.
 
 ## Subjects
@@ -151,28 +144,25 @@ The subjects of FINKI's 2023 study programmes that have a programming language o
 (`backend/app/data/finki_subjects.csv`: code, name, recommended semester, mandatory / elective) — are added once by
 `seed.py`; the admin adds new subjects to the catalogue when they appear. Subjects without programming (mathematics,
 business, pedagogy, networks theory…) were removed by the migration `20261104_programming_only` — except those that
-already had tasks or courses, so nothing anyone made is lost.
+already had tasks, so nothing anyone made is lost.
 
-**Electives.** Each student puts electives into their own semesters (*Subjects*): with the semester on the card,
-with "Add an elective" in a semester, or by dragging the card onto a semester. **Every change is a request to the
-admin** — add an elective, take one out, move one to another semester (or one out and another in): the dialog shows
-what is asked, takes an optional reason, *Send the request* / *Cancel*. Nothing changes until the admin approves it in
-*Administration → Elective requests*; the student sees their waiting requests (and can cancel them) and the last
-decision. Approving puts the student into (or out of) the subject's space.
+## Possible future improvements
 
-**Staff and the students' practice.** The professor, assistants and лаборанти of a course of a subject see
-everything in it, and also what the students practise there with their own AI key (the subject page → *Students'
-own practice*: their tasks, steps and code).
+Removed in the simplification (December 2026) to keep ALE a plain practice platform; each can come back on top of it:
 
-**Tasks made with the tutor.** In an assignment, *Make tasks with the tutor* writes new tasks for the course's
-subject: with test examples (kept only where the AI's own solution passes them) or a project handed in as a zip
-(rubric + the reference solution zipped for the staff). They go into the bank (not public).
-
-**Colloquium exercises and the estimated grade.** A practice assignment can be *Preparation for* colloquium 1 / 2 /
-the exam: it never counts, but it feeds each student's **estimated grade** — the course's weights and thresholds,
-with every part that has no points yet taken from that preparation, the labs still open, or the student's own
-practice in the subject (tasks finished out of those started). Students see it in *My standing*, staff in the
-*Estimate* column.
+- **Courses / subject spaces** with labs, colloquia, homework and exams (deadlines, exam mode with IP checks and a
+  submission queue), points, attendance, comments and review of submissions.
+- **Grading**: grading rules (weights and thresholds), the **estimated grade** and final grades, the grading tutor
+  (AI suggestion of points and comments), plagiarism (similarity) checks.
+- **courses.finki (Moodle) integration** via LTI 1.3: sign-in from Moodle, roles, grades sent back to the gradebook.
+- **Electives and study plans**: students placing electives in their semesters, with requests approved by the admin.
+- **Per-subject permissions** for teachers (like Moodle's capabilities: professor / assistant / лаборант).
+- **Materials and e-mail**: course materials, announcements and deadline reminders by e-mail (SMTP / Microsoft 365).
+- **Profile extras**: consultation hours, office, website; index number and study programme.
+- **Other kinds of tasks**, handed in and graded by teachers: documents (PDF, Word, a picture of a diagram), projects
+  (several files in a zip, read in the browser) and work done on site or elsewhere — with grading criteria (rubric)
+  and the teacher's reference files. Today every task is solved in the editor with automatic tests.
+- **Tasks made with the tutor for assignments.**
 
 ## DevOps tasks
 

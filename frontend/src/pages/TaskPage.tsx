@@ -6,10 +6,9 @@ import { defineAleTheme, editorTheme } from '../components/editorTheme'
 import LangChip from '../components/LangChip'
 import { langClass, langInfo, taskKind } from '../lib/languages'
 import Markdown from '../components/Markdown'
-import { tasksApi, sessionsApi, assignmentsApi } from '../services/api'
-import { Task, Session, AgentMessage, RunTestsResponse, Assignment, SubmitResult, AIPolicy } from '../types'
-import { Deadline, Points, fmt } from '../components/course/bits'
-import { countdown, useNow } from '../lib/time'
+import { tasksApi, sessionsApi } from '../services/api'
+import { Task, Session, AgentMessage, RunTestsResponse, AIPolicy } from '../types'
+import UsageBar from '../components/UsageBar'
 import StepsPanel from '../components/StepsPanel'
 import AgentChat from '../components/AgentChat'
 import TestsSummary from '../components/TestsSummary'
@@ -28,7 +27,7 @@ import RunConsole, { canRunWithInput } from '../components/RunConsole'
 import { useLanguage } from '../i18n/LanguageContext'
 import {
   ArrowLeft, Play, Check, Lightbulb, FlaskConical, Loader2, RotateCcw, Sparkles, Eye, Route, MessageSquareText, Cloud, CloudUpload, Info,
-  Send, ClipboardList, Timer, BotOff, ShieldAlert, Wand2, TrendingUp, ListChecks, MonitorPlay, TerminalSquare, FileText,
+  ShieldAlert, Wand2, ListChecks, MonitorPlay, TerminalSquare, FileText,
 } from 'lucide-react'
 
 type RightTab = 'steps' | 'chat' | 'tests' | 'preview'
@@ -36,6 +35,8 @@ type SaveState = 'idle' | 'saving' | 'saved'
 
 export default function TaskPage() {
   const { taskId } = useParams<{ taskId: string }>()
+  // a teacher looking at the task as students see it (from the task form)
+  const preview = useSearchParams()[0].get('preview') === '1'
   const qc = useQueryClient()
   const { t, tError } = useLanguage()
   const [sessionError, setSessionError] = useState<string | null>(null)
@@ -58,25 +59,11 @@ export default function TaskPage() {
   const [saveState, setSaveState] = useState<SaveState>('idle')
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
-  // Opened from a course assignment (?assignment=<id>): show its deadline / points and allow submitting.
-  const [searchParams] = useSearchParams()
-  const assignmentId = searchParams.get('assignment')
-  const { data: assignment } = useQuery<Assignment>({
-    queryKey: ['assignment', assignmentId], queryFn: () => assignmentsApi.get(assignmentId!), enabled: !!assignmentId, retry: 0,
-  })
-  const aTask = assignment?.tasks.find((x) => x.task_id === taskId)
-  const [submitting, setSubmitting] = useState(false)
-  const [submitResult, setSubmitResult] = useState<SubmitResult | null>(null)
-  const [submitError, setSubmitError] = useState<string | null>(null)
-  const lastSubmitted = useRef<string | null>(null)
-  const [queuePos, setQueuePos] = useState<number | null>(null)
-
-  // An active assignment may limit the AI tutor to a few hints or turn it off (e.g. during an exam).
+  // How much of today's AI allowance on the platform's key is left (or "own key")
   const { data: policy, refetch: refetchPolicy } = useQuery<AIPolicy>({
     queryKey: ['ai-policy', taskId], queryFn: () => tasksApi.aiPolicy(taskId!), enabled: !!taskId, retry: 0,
   })
-  const restricted = !!policy && policy.mode !== 'full'
-  const examRunning = !!assignment?.exam && assignment.my_role === 'student' && assignment.exam_state === 'running'
+  const restricted = false
   const draftKey = `ale-draft:${taskId}`
   const editorRef = useRef<any>(null)
   const monacoRef = useRef<any>(null)
@@ -102,7 +89,7 @@ export default function TaskPage() {
       setCode(initial)
       setCodeInitialized(true)
       const last = loadRun(task.id)  // coming back from the tests page: show the same results again
-      if (last && last.code === initial) { setTestResults(last.results); setSubmitResult(last.submit) }
+      if (last && last.code === initial) setTestResults(last.results)
     }
   }, [session, task, sessionLoading, codeInitialized, draftKey])
 
@@ -113,7 +100,6 @@ export default function TaskPage() {
     return () => clearTimeout(id)
   }, [code, codeInitialized, session, draftKey])
 
-  useEffect(() => { if (restricted) setRightTab((tab) => (tab === 'steps' ? 'tests' : tab)) }, [restricted])
   // HTML/CSS tasks open with the live preview
   const isWeb = task?.language === 'web'
   const isDiagram = task?.language === 'uml' || task?.language === 'er'
@@ -122,31 +108,13 @@ export default function TaskPage() {
   useEffect(() => { if (isWeb) setRightTab('preview') }, [isWeb])
 
   // Compiler errors and warnings underlined in the editor while typing (never for HTML/CSS: the editor checks those)
-  const diagnostics = useDiagnostics(taskId, code, codeInitialized && !!task && !isWeb && !isDiagram && policy?.editor_checks !== false,
+  const diagnostics = useDiagnostics(taskId, code, codeInitialized && !!task && !isWeb && !isDiagram,
     editorRef, monacoRef)
-
-  // Exam signals for the teacher: leaving the page and coming back. Information only, never a verdict.
-  useEffect(() => {
-    if (!examRunning || !assignmentId) return
-    const hidden = () => { if (document.visibilityState === 'hidden') assignmentsApi.event(assignmentId, 'blur', taskId) }
-    const back = () => { if (document.visibilityState === 'visible') assignmentsApi.event(assignmentId, 'focus', taskId) }
-    document.addEventListener('visibilitychange', hidden)
-    document.addEventListener('visibilitychange', back)
-    return () => { document.removeEventListener('visibilitychange', hidden); document.removeEventListener('visibilitychange', back) }
-  }, [examRunning, assignmentId, taskId])
 
   const onEditorMount = (editor: any, monaco?: any) => {
     editorRef.current = editor
     monacoRef.current = monaco
-    editor.onDidPaste((e: any) => {
-      const text: string = editor.getModel()?.getValueInRange(e.range) ?? ''
-      if (text.length >= 200 && examRunningRef.current && assignmentId) {
-        assignmentsApi.event(assignmentId, 'paste', taskId, `${text.length} chars, ${text.split('\n').length} lines`)
-      }
-    })
   }
-  const examRunningRef = useRef(false)
-  examRunningRef.current = examRunning
 
 
   // Unread tutor notes are counted only while the tutor tab is not visible.
@@ -252,22 +220,6 @@ export default function TaskPage() {
       pushMessage({ role: 'assistant', kind: 'error', content: tError(err.response?.data?.detail, 'task.errorCheckingStep') })
     } finally {
       setAgentLoading(false)
-    }
-  }
-
-  // Hints-only mode: a limited number of hints for the whole task, without a tutor session.
-  const handleTaskHint = async () => {
-    if (!taskId) return
-    setAgentLoading(true)
-    setRightTab('chat')
-    pushMessage({ role: 'user', kind: 'action', content: t('task.askHint') })
-    try {
-      const r = await tasksApi.hint(taskId, code)
-      pushMessage({ role: 'assistant', kind: 'hint', content: r.hint })
-    } catch (err: any) {
-      pushMessage({ role: 'assistant', kind: 'error', content: tError(err.response?.data?.detail, 'task.hintError') })
-    } finally {
-      setAgentLoading(false)
       refetchPolicy()
     }
   }
@@ -284,6 +236,7 @@ export default function TaskPage() {
       pushMessage({ role: 'assistant', kind: 'error', content: tError(err.response?.data?.detail, 'task.hintError') })
     } finally {
       setAgentLoading(false)
+      refetchPolicy()
     }
   }
 
@@ -295,7 +248,6 @@ export default function TaskPage() {
     try {
       const results = await sessionsApi.runTests(taskId, code)
       setTestResults(results)
-      setSubmitResult(null)
       setTestRunId((n) => n + 1)
       saveRun(taskId, { code, results, submit: null, at: Date.now() })
     } catch (err: any) {
@@ -304,41 +256,6 @@ export default function TaskPage() {
       setErrorExplanation(tError(err.response?.data?.detail, 'task.runTestsError'))
     } finally {
       setTestsRunning(false)
-    }
-  }
-
-  const handleSubmit = async (auto = false) => {
-    if (!assignmentId || !taskId) return
-    if (!auto && !confirm(t('submit.confirm'))) return
-    setSubmitting(true); setSubmitError(null); setSubmitResult(null); setErrorExplanation(null)
-    setRightTab('tests')
-    const submitted = code
-    try {
-      let r: SubmitResult = await assignmentsApi.submit(assignmentId, taskId, submitted, upload.uploadId)
-      lastSubmitted.current = submitted
-      // Busy (e.g. a whole exam submitting at once): the submission is saved and waits in the queue — keep asking.
-      while (r.status === 'pending' || r.status === 'running') {
-        setQueuePos(r.queue_position ?? 0)
-        await new Promise((ok) => setTimeout(ok, 1500))
-        r = await assignmentsApi.result(r.submission_id)
-      }
-      setQueuePos(null)
-      if (r.status === 'error') { setSubmitError(t('submit.queueError')); return }
-      setSubmitResult(r)
-      saveRun(taskId, { code: submitted, results: r.results.length ? { results: r.results, passed: r.passed ?? 0, total: r.total ?? 0,
-        failed: (r.total ?? 0) - (r.passed ?? 0) } : null, submit: r, at: Date.now() })
-      if (r.results.length > 0) {
-        setTestResults({ results: r.results, passed: r.passed ?? 0, total: r.total ?? 0, failed: (r.total ?? 0) - (r.passed ?? 0) })
-        setTestRunId((n) => n + 1)
-      } else {
-        setTestResults(null)
-      }
-      qc.invalidateQueries({ queryKey: ['assignment', assignmentId] })
-    } catch (err: any) {
-      setSubmitError(tError(err.response?.data?.detail, 'submit.failed'))
-    } finally {
-      setSubmitting(false)
-      setQueuePos(null)
     }
   }
 
@@ -372,26 +289,13 @@ export default function TaskPage() {
       setErrorExplanation(tError(err.response?.data?.detail, 'task.explainError'))
     } finally {
       setExplainLoading(false)
+      refetchPolicy()
     }
   }
 
-  // The exam closes at the personal deadline: the last changes are handed in automatically just before.
-  const offset = assignment?.server_time ? new Date(assignment.server_time).getTime() - Date.now() : 0
-  const examNow = useNow(examRunning ? 1000 : 60_000) + offset
-  const examEnds = examRunning && assignment?.attempt?.ends_at ? new Date(assignment.attempt.ends_at).getTime() : null
-  useEffect(() => {
-    if (!examEnds || !aTask) return
-    const left = examEnds - examNow
-    if (left <= 0) { qc.invalidateQueries({ queryKey: ['assignment', assignmentId] }); return }
-    if (left < 10_000 && !submitting && codeInitialized && code !== (lastSubmitted.current ?? task?.starter_code ?? '')) {
-      lastSubmitted.current = code
-      handleSubmit(true)
-    }
-  }, [examNow]) // eslint-disable-line react-hooks/exhaustive-deps
-
   const activeStep = session?.steps.find((s) => s.step_number === session.current_step && s.status === 'active')
   const sessionCompleted = session?.status === 'completed'
-  const busy = agentLoading || testsRunning || submitting
+  const busy = agentLoading || testsRunning
 
   if (!task) {
     return (
@@ -419,9 +323,9 @@ export default function TaskPage() {
       badgeTone: testResults && testResults.passed === testResults.total ? 'bg-ok-soft text-ok' : 'bg-bad-soft text-bad',
     },
   ]
-  const testsUrl = `/tasks/${taskId}/tests${assignmentId ? `?assignment=${assignmentId}` : ''}`
-  const canImprove = !!policy && policy.mode !== 'off' && (policy.mode === 'full' || (policy.improve_left ?? 0) > 0)
-  const tabs = allTabs.filter((tb) => !restricted || tb.key === 'tests' || tb.key === 'preview' || (tb.key === 'chat' && policy?.mode === 'hints'))
+  const testsUrl = `/tasks/${taskId}/tests`
+  const canImprove = true
+  const tabs = allTabs
   // "All tests" page: it shows the last results of exactly this code, or offers to run the tests on it
   const openTests = () => {
     if (!taskId) return
@@ -436,13 +340,22 @@ export default function TaskPage() {
         <TestVisualizer taskId={taskId} testCase={vizTest.tc} testNumber={vizTest.n} onClose={() => setVizTest(null)} tables={tables} />
       )}
 
+      {preview && (
+        <div role="status" className="shrink-0 bg-marker border-b-2 border-ink px-3 sm:px-4 py-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px]">
+          <MonitorPlay size={16} className="shrink-0" />
+          <b>{t('preview.banner')}</b>
+          <span className="text-ink-soft">{task.is_public === false ? t('preview.draft') : t('preview.public')}</span>
+          <Link to={`/admin/tasks/${taskId}/edit`} className="ml-auto btn-secondary btn-sm"><ArrowLeft size={14} /> {t('preview.back')}</Link>
+        </div>
+      )}
+
       {/* Top bar */}
       <header className="h-14 bg-surface border-b border-line px-3 sm:px-4 flex items-center gap-3 shrink-0">
-        <Link to={assignmentId ? `/assignments/${assignmentId}` : task.subject_id ? `/subjects/${task.subject_id}` : '/courses'} className="btn-ghost btn-sm px-2"
-          aria-label={assignmentId ? t('submit.backToAssignment') : t('task.backToTasks')} title={assignmentId ? t('submit.backToAssignment') : t('task.backToTasks')}>
+        <Link to={task.subject_id ? `/subjects/${task.subject_id}` : '/'} className="btn-ghost btn-sm px-2"
+          aria-label={t('task.backToTasks')} title={t('task.backToTasks')}>
           <ArrowLeft size={18} />
         </Link>
-        <Link to="/courses" className="hidden md:block" aria-hidden tabIndex={-1}><Logo /></Link>
+        <Link to="/" className="hidden md:block" aria-hidden tabIndex={-1}><Logo /></Link>
         <span className="hidden md:block w-px h-6 bg-line" />
         <h1 className="font-bold text-[15px] truncate">{task.title}</h1>
         <span className="hidden sm:inline-flex"><LangChip lang={task.language} /></span>
@@ -472,12 +385,7 @@ export default function TaskPage() {
         </div>
       </header>
 
-      {assignment && aTask && (
-        <AssignmentBar a={assignment} points={aTask.points} best={aTask.my_submissions ? aTask.my_score ?? 0 : null}
-          submissions={aTask.my_submissions ?? 0} onSubmit={() => handleSubmit()} submitting={submitting}
-          examEnds={examEnds} examNow={examNow} />
-      )}
-      {restricted && policy && <PolicyBar policy={policy} />}
+      {policy?.usage && <UsageBar usage={policy.usage} />}
 
       {/* Workspace: task | editor | guidance */}
       <div className="flex-1 flex flex-col lg:flex-row overflow-y-auto lg:overflow-hidden gap-px bg-line">
@@ -624,12 +532,6 @@ export default function TaskPage() {
 
             <div className="ml-auto flex items-center gap-2">
               {sessionError && <span role="alert" className="text-bad text-xs max-w-[16rem]">{sessionError}</span>}
-              {policy?.mode === 'hints' && (
-                <button onClick={handleTaskHint} disabled={busy || !policy.hints_left} className="btn-secondary">
-                  <Lightbulb size={15} /> {t('task.hint')}
-                  <span className="text-[11px] font-bold rounded-full bg-marker-soft text-marker-deep px-1.5 py-0.5 tabular-nums">{policy.hints_left}</span>
-                </button>
-              )}
               {showSession && !session && !sessionLoading && (
                 <button data-tour="task-start" onClick={() => startSession.mutate()} disabled={startSession.isPending} className="btn-primary btn-lg">
                   {startSession.isPending ? <Loader2 size={16} className="animate-spin" /> : <Play size={16} />}
@@ -707,21 +609,15 @@ export default function TaskPage() {
             {rightTab === 'preview' && info.web && <WebPreview code={code} />}
 
             {rightTab === 'tests' && (
-              testsRunning || submitting ? (
-                <EmptyState icon={<FlaskConical size={22} />} tone="ok" compact
-                  title={queuePos != null && queuePos > 0 ? t('submit.queued', { n: queuePos }) : submitting ? t('submit.running') : t('task.testsRunning')}
-                  text={queuePos != null ? t('submit.queuedHint') : ''} loading />
-              ) : submitError ? (
-                <p role="alert" className="text-sm text-bad bg-bad-soft rounded-lg px-3 py-2">{submitError}</p>
+              testsRunning ? (
+                <EmptyState icon={<FlaskConical size={22} />} tone="ok" compact title={t('task.testsRunning')} text="" loading />
               ) : testResults ? (
                 <div className="space-y-4">
-                  {submitResult && <SubmitSummary r={submitResult} />}
                   <TestsSummary key={testRunId} r={testResults} to={testsUrl}
-                    onOpen={() => taskId && saveRun(taskId, { code, results: testResults, submit: submitResult, at: Date.now() })} />
+                    onOpen={() => taskId && saveRun(taskId, { code, results: testResults, submit: null, at: Date.now() })} />
                   {canImprove && testResults.passed === testResults.total && (
                     <button onClick={handleImprove} disabled={busy} className="btn-secondary w-full">
                       <Wand2 size={15} /> {t('improve.button')}
-                      {policy?.mode === 'hints' && <span className="text-[11px] font-bold rounded-full bg-marker-soft text-marker-deep px-1.5 py-0.5 tabular-nums">{policy.improve_left}</span>}
                     </button>
                   )}
                   {!restricted && testResults.results.some((r) => r.error) && (
@@ -741,8 +637,6 @@ export default function TaskPage() {
                     </div>
                   )}
                 </div>
-              ) : submitResult ? (
-                <SubmitSummary r={submitResult} />
               ) : errorExplanation ? (
                 <p role="alert" className="text-sm text-bad bg-bad-soft rounded-lg px-3 py-2">{errorExplanation}</p>
               ) : (
@@ -761,101 +655,5 @@ export default function TaskPage() {
         </aside>
       </div>
     </div>
-  )
-}
-
-/** Under the top bar when the task is opened from an assignment: deadline, points, Submit. */
-function AssignmentBar({ a, points, best, submissions, onSubmit, submitting, examEnds, examNow }: {
-  a: Assignment; points: number; best: number | null; submissions: number; onSubmit: () => void; submitting: boolean
-  examEnds: number | null; examNow: number
-}) {
-  const { t } = useLanguage()
-  const staff = a.my_role !== 'student'
-  const exam = a.exam && !staff
-  const can = staff || (exam ? a.exam_state === 'running' : a.status === 'open' || a.status === 'late')
-  const left = examEnds ? countdown(new Date(examEnds).toISOString(), examNow) : null
-  const urgent = examEnds != null && examEnds - examNow < 5 * 60_000
-  return (
-    <div className="bg-marker-soft border-b border-marker/40 px-3 sm:px-4 py-2 flex flex-wrap items-center gap-x-5 gap-y-1.5 shrink-0">
-      <Link to={`/assignments/${a.id}`} className="inline-flex items-center gap-1.5 text-sm font-semibold hover:underline underline-offset-2 min-w-0">
-        <ClipboardList size={15} className="shrink-0" /> <span className="truncate max-w-[16rem]">{a.title}</span>
-      </Link>
-      {exam ? (
-        <span role="timer" className={`inline-flex items-center gap-1.5 text-[13px] font-semibold tabular-nums rounded-full px-2.5 py-0.5 ${
-          urgent ? 'bg-bad text-white' : 'bg-surface text-ink border border-line'}`}>
-          <Timer size={14} /> {a.exam_state === 'running' && left ? t('exam.timeLeft', { t: left }) : t('exam.over')}
-        </span>
-      ) : <Deadline a={a} live />}
-      <span className="inline-flex items-center gap-1.5 text-[13px] text-ink-soft">
-        {best != null || a.grades_published || !a.scores_after_publish ? <>{t('submit.best')} <Points got={best} max={points} /></>
-          : <span className="text-ink-muted">{t('exam.pointsLater', { n: fmt(points) })}</span>}
-        {submissions > 0 && <span className="text-ink-muted">· {(submissions === 1 ? t('assign.submissionOne') : t('assign.submissionsN', { n: submissions }))}</span>}
-      </span>
-      <div className="ml-auto flex items-center gap-2">
-        {a.status === 'late' && <span className="text-[12px] font-semibold text-bad">{t('submit.latePenalty', { p: a.late_penalty })}</span>}
-        <button onClick={onSubmit} disabled={!can || submitting} className="btn-primary btn-sm h-8"
-          title={can ? t('submit.hint') : t('submit.closed')}>
-          {submitting ? <Loader2 size={14} className="animate-spin" /> : <Send size={14} />}
-          {can ? t('submit.button') : t('submit.closedShort')}
-        </button>
-      </div>
-    </div>
-  )
-}
-
-/** In an assignment that limits the AI tutor: what is allowed right now and why. */
-function PolicyBar({ policy }: { policy: AIPolicy }) {
-  const { t } = useLanguage()
-  return (
-    <div className="bg-paper border-b border-line px-3 sm:px-4 py-1.5 flex items-center gap-2 text-[13px] text-ink-soft shrink-0">
-      {policy.mode === 'off' ? <BotOff size={15} className="shrink-0" /> : <Lightbulb size={15} className="shrink-0 text-marker-deep" />}
-      <span>
-        {policy.mode === 'off' ? t('ai.offBar', { a: policy.assignment_title ?? '' })
-          : t('ai.hintsBar', { a: policy.assignment_title ?? '', left: policy.hints_left ?? 0, limit: policy.hint_limit ?? 0 })}
-      </span>
-    </div>
-  )
-}
-
-function SubmitSummary({ r }: { r: SubmitResult }) {
-  const { t } = useLanguage()
-  if (r.score == null) {
-    return (
-      <div className="rounded-lg px-3.5 py-3 border bg-surface border-line">
-        <p className="text-[13px] font-semibold text-ink-soft flex items-center gap-1.5"><ShieldAlert size={14} /> {t('submit.done')}</p>
-        <p className="mt-1 text-sm">
-          {r.passed != null ? t('submit.testsPassed', { passed: r.passed, total: r.total ?? 0 }) : t('exam.resultsHidden')}
-        </p>
-        <p className="mt-0.5 text-[13px] text-ink-muted">{t('exam.pointsAfterPublish')}</p>
-        {r.more_points && <MorePoints />}
-      </div>
-    )
-  }
-  const full = r.score >= r.max_points
-  return (
-    <div className={`rounded-lg px-3.5 py-3 border ${full ? 'bg-ok-soft border-ok/30' : 'bg-surface border-line'}`}>
-      <p className="text-[13px] font-semibold text-ink-soft">{t('submit.done')}</p>
-      <p className="mt-0.5 text-xl font-bold tabular-nums">
-        <span className={full ? 'text-ok' : 'text-ink'}>{fmt(r.score)}</span>
-        <span className="text-ink-muted text-base font-semibold"> / {fmt(r.max_points)} {t('assign.pointsShort')}</span>
-      </p>
-      <p className="mt-0.5 text-[13px] text-ink-muted">
-        {r.passed != null ? t('submit.testsPassed', { passed: r.passed, total: r.total ?? 0 }) : t('exam.resultsHidden')}
-        {r.late && <> · <span className="text-bad font-semibold">{t('submit.lateApplied', { p: r.late_penalty })}</span></>}
-        {r.best_score != null && <>{' · '}{t('submit.bestNow', { n: fmt(r.best_score) })}</>}
-      </p>
-      {r.more_points && <MorePoints />}
-    </div>
-  )
-}
-
-/** Most tests pass but not all: the teacher may still give more points (never a promise). */
-function MorePoints() {
-  const { t } = useLanguage()
-  return (
-    <p className="mt-2.5 flex items-start gap-2 rounded-md bg-cobalt-soft px-3 py-2 text-[13px] text-ink">
-      <TrendingUp size={15} className="shrink-0 mt-0.5 text-cobalt" />
-      <span><span className="font-semibold">{t('morePoints.title')}</span> {t('morePoints.text')}</span>
-    </p>
   )
 }

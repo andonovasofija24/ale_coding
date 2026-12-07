@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.task import Subject, Task, TestCase
 from app.models.user import User
-from app.services import agent_service, code_runner_client, diagrams, limits
+from app.services import curriculum, agent_service, code_runner_client, diagrams, limits
 
 PROGRAM_LANGS = {"c", "bash"}          # practice tasks there are whole programs (stdin -> stdout)
 MIN_TESTS = 3
@@ -75,12 +75,14 @@ async def _tests_for_code(user: User, draft: dict, language: str, kind: str, lan
 
 async def generate(db: AsyncSession, user: User, subject: Subject, language: str, level: str, topic: str,
                    lang: str, for_student: bool = True, previous: list[str] | None = None) -> Task:
-    """for_student=False: staff make a task for their course (colloquium exercises, labs) — it goes into the bank
-    (not public; the course uses it through an assignment) instead of being one student's own practice."""
+    """for_student=False: a teacher has the AI write a practice task for their subject — it goes into the bank as a
+    draft (not public) for them to check and post, instead of being one student's own practice.
+    The subject's course progress (what was taught so far) shapes the task (services/curriculum.py)."""
     kind = task_kind(language)
     if previous is None:
         previous = await _previous_titles(db, user, subject)
     subject_name = subject.name if lang == "mk" else (subject.name_en or subject.name)
+    curriculum.use(curriculum.note(await curriculum.progress(db, subject), subject.name))
     await db.commit()  # don't hold the connection while the AI writes and the tests run
     draft, tests = None, []
     for _ in range(2):
@@ -123,42 +125,5 @@ async def generate(db: AsyncSession, user: User, subject: Subject, language: str
     for i, t in enumerate(tests):
         db.add(TestCase(task_id=task.id, type=t["type"], test_code=t["test_code"], stdin=t["stdin"],
                         expected_output=t["expected_output"], is_hidden=i >= hidden_from and len(tests) > MIN_TESTS, order=i))
-    await db.commit()
-    return task
-
-
-async def generate_project(db: AsyncSession, user: User, subject: Subject, language: str, level: str, topic: str,
-                           lang: str, previous: list[str]) -> Task:
-    """Staff: a project task (the students hand in a zip) with a rubric; the AI's reference solution is zipped and
-    kept for the staff (the "reference solution" file of the task)."""
-    import io
-    import re
-    import zipfile
-    from app.models.task import TaskFile
-    subject_name = subject.name if lang == "mk" else (subject.name_en or subject.name)
-    await db.commit()
-    draft = None
-    for _ in range(2):
-        try:
-            draft = await agent_service.project_task(subject_name, language, level, topic, previous, lang)
-            break
-        except agent_service.AIUnavailable:
-            raise
-        except Exception:
-            continue
-    if draft is None:
-        raise HTTPException(status_code=502, detail="Could not make a good task, try again")
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-        for f in draft["files"]:
-            z.writestr(f["path"], f["content"])
-    data = buf.getvalue()
-    slug = re.sub(r"[^a-z0-9]+", "-", draft["title"].lower()).strip("-")[:40] or "project"
-    task = Task(title=draft["title"], description=draft["description"], starter_code="", model_solution="",
-                language=language, kind="project", is_public=False, subject_id=subject.id, created_by=user.id,
-                rubric=draft["rubric"], content_lang=lang, translations={})
-    db.add(task)
-    await db.flush()
-    db.add(TaskFile(task_id=task.id, name=f"{slug}-reference.zip", content_type="application/zip", size=len(data), data=data))
     await db.commit()
     return task
