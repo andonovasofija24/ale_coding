@@ -134,6 +134,7 @@ async def get_task(
     out.test_cases = [TestCasePublic.model_validate(tc) for tc in visible_tests]
     out.hidden_tests = len(task.test_cases) - len(visible_tests)
     out.generated = task.generated_for is not None
+    out.can_edit = task.generated_for is None and await access.may_edit_task(db, current_user, task)
     return out
 
 

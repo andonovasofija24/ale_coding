@@ -14,6 +14,8 @@ import OwnAIKeyCard from '../components/OwnAIKeyCard'
 import LogView from '../components/LogView'
 import { squareJpeg, TITLES_EN, TITLES_MK } from '../lib/avatar'
 import { ChooseSubjects } from './HomePage'
+import PasswordStrength from '../components/PasswordStrength'
+import { problems } from '../lib/password'
 
 /** My profile: picture, name, year of study (students) or title and subjects (teachers), who may see my e-mail,
  *  my own AI key, password. */
@@ -140,7 +142,7 @@ export default function ProfilePage() {
 
       <OwnAIKeyCard />
 
-      {form.auth_provider === 'password' ? <PasswordCard /> : (
+      {form.auth_provider === 'password' ? <PasswordCard email={form.email ?? ''} name={form.name} admin={form.role === 'admin'} /> : (
         <p className="mt-5 text-[13px] text-ink-muted">{t('profile.microsoftAccount')}</p>
       )}
 
@@ -178,7 +180,7 @@ function MySubjects({ subjects }: { subjects: { id: string; name: string; code: 
   )
 }
 
-function PasswordCard() {
+function PasswordCard({ email, name, admin }: { email: string; name: string; admin: boolean }) {
   const { t, tError } = useLanguage()
   const [current, setCurrent] = useState('')
   const [next, setNext] = useState('')
@@ -186,6 +188,8 @@ function PasswordCard() {
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
   const submit = async (e: React.FormEvent) => {
     e.preventDefault()
+    // students and teachers: a strong password (the admin's comes from .env)
+    if (!admin && problems(next, email, name).length) { setMsg({ ok: false, text: t('err.auth.weakPassword') }); return }
     setBusy(true); setMsg(null)
     try {
       await profileApi.changePassword(current, next)
@@ -204,8 +208,9 @@ function PasswordCard() {
         </div>
         <div>
           <label htmlFor="pw-new" className="field-label">{t('profile.newPassword')}</label>
-          <PasswordInput id="pw-new" autoComplete="new-password" value={next} onChange={(e) => setNext(e.target.value)} className="input" required minLength={8} />
-          <p className="field-hint">{t('profile.newPasswordHint')}</p>
+          <PasswordInput id="pw-new" autoComplete="new-password" value={next} onChange={(e) => setNext(e.target.value)} className="input" required minLength={admin ? 8 : 12} />
+          {admin ? <p className="field-hint">{t('profile.adminPasswordHint')}</p>
+            : <PasswordStrength password={next} email={email} name={name} onGenerate={setNext} />}
         </div>
       </div>
       <div className="flex items-center gap-3">

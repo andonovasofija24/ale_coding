@@ -97,6 +97,7 @@ export interface Task {
   subject_id?: string | null
   /** an AI practice task made for this student */
   generated?: boolean
+  can_edit?: boolean   // the reader may edit it (its author, a teacher of its subject, the admin)
 }
 
 export interface TaskListItem {
@@ -238,13 +239,23 @@ export interface VizField {
 
 export interface VizEntry { key: string; value: string }
 /** A tree node; `parent` is the parent's id ("" for the root), `side` L / R for binary trees. */
-export interface VizNode { id: string; label: string; parent: string; side: string }
+export interface VizNode { id: string; label: string; parent: string; side: string; value?: string; state?: string; note?: string }
+/** A graph edge: label = weight; state "active" (examined now) | "tree" (chosen) | "". */
+export interface VizEdge { from: string; to: string; label: string; state: string }
+/** A marked part of an array (inclusive). */
+export interface VizRange { from: number; to: number; label: string; tone: 'done' | 'active' | 'muted' }
+/** A drawn shape of a canvas. */
+export interface VizShape { type: 'rect' | 'circle' | 'line' | 'point' | 'text'; x: number; y: number; w: number; h: number; r: number; x2: number; y2: number; label: string; tone: string; highlight: boolean }
 /** An index variable (i, j, lo, hi…) pointing into an array-like structure. */
-export interface VizPointer { name: string; index: number }
+export interface VizPointer { name: string; index: number; axis?: '' | 'row' | 'col' }
+/** Matrix cells in a lasting state (visited, the current path…). */
+export interface VizGroup { label: string; tone: 'visited' | 'path' | 'blocked' | 'done'; cells: number[][] }
+/** One call on the stack, with its own locals and the call it waits for. */
+export interface VizCall { call: string; locals: VizField[]; waiting: string }
 
 export interface VizStructure {
   name: string
-  kind: 'stack' | 'array' | 'queue' | 'linked' | 'object' | 'value' | 'table' | 'matrix' | 'map' | 'tree'
+  kind: 'stack' | 'array' | 'queue' | 'linked' | 'object' | 'value' | 'table' | 'matrix' | 'map' | 'tree' | 'buckets' | 'graph' | 'canvas'
   type: string
   items: string[]
   highlight: number[]
@@ -252,11 +263,25 @@ export interface VizStructure {
   value: string
   columns: string[] // table
   rows: string[][] // table, matrix
-  cells?: number[][] // matrix: [row, col] read / changed now
+  cells?: number[][] // matrix: [row, col] changed now
+  read?: number[][] // matrix: cells only read now
+  cursor?: number[] | null // matrix: the cell being processed
+  groups?: VizGroup[] // matrix: cells in a lasting state
+  row_labels?: string[] // matrix
+  col_labels?: string[] // matrix
   entries?: VizEntry[] // map
   nodes?: VizNode[] // tree
   marked?: string[] // tree: highlighted node ids
   pointers?: VizPointer[] // array, queue, linked
+  ranges?: VizRange[] // array: sorted part, window, lo..hi
+  id?: string // object: identity when references are shared
+  buckets?: string[][] // hash table (cells = highlighted [bucket, position])
+  directed?: boolean // graph
+  edges?: VizEdge[] // graph (nodes = its nodes)
+  width?: number // canvas
+  height?: number
+  axes?: string // canvas: 'screen' | 'math'
+  shapes?: VizShape[]
 }
 
 export interface VizVariable { name: string; value: string; changed: boolean }
@@ -281,8 +306,10 @@ export interface VizFrame {
   phase?: string
   /** simple local variables in scope (changed = changed in this moment) */
   variables?: VizVariable[]
-  /** call stack, outermost first */
-  calls?: string[]
+  /** call stack, outermost first (plain strings in visualizations made before calls had locals) */
+  calls?: (VizCall | string)[]
+  /** the call that just finished, and its value */
+  returned?: { call: string; value: string } | null
   /** the condition evaluated in this moment */
   condition?: VizCondition | null
 }

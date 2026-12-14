@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { ChevronLeft, ChevronRight, Eye, Loader2, X, AlertTriangle, RotateCcw, HelpCircle, Lightbulb, Crosshair, CornerDownRight, Check } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Eye, Loader2, X, AlertTriangle, RotateCcw, HelpCircle, Lightbulb, Crosshair, CornerDownRight, Check, Undo2 } from 'lucide-react'
 import { tasksApi } from '../services/api'
 import { useLanguage } from '../i18n/LanguageContext'
-import { TestCase, TestVisualization, VizFrame, VizNode, VizPointer, VizStructure } from '../types'
+import { TestCase, TestVisualization, VizCall, VizFrame, VizNode, VizPointer, VizRange, VizStructure } from '../types'
 import ResultTable from './ResultTable'
 
 interface Props {
@@ -289,12 +289,15 @@ function StructureBody({ s, before, focus = false, focusIndex = -1, focusField =
             {t('viz.empty')}
           </div>
         ) : (
+          <>
           <div className="flex">
             {s.items.map((v, i) => (
               <div key={i} className="flex flex-col items-center">
-                <div className={`min-w-[2.25rem] h-9 px-2 border-2 -ml-px flex items-center justify-center font-mono text-sm ${cellClass(s.highlight.includes(i), i === fi)} ${i === 0 ? 'rounded-l' : ''} ${i === s.items.length - 1 ? 'rounded-r' : ''}`}>
+                <div className={`min-w-[2.25rem] h-9 px-2 border-2 -ml-px flex items-center justify-center font-mono text-sm ${cellClass(s.highlight.includes(i), i === fi)} ${
+                  !s.highlight.includes(i) && i !== fi ? rangeCell(s.ranges, i) : ''} ${i === 0 ? 'rounded-l' : ''} ${i === s.items.length - 1 ? 'rounded-r' : ''}`}>
                   {v}
                 </div>
+                <RangeBar ranges={s.ranges} index={i} />
                 <span className={`text-[10px] mt-0.5 ${i === fi ? 'text-cobalt font-bold' : 'text-ink-faint'}`}>
                   {i === fi ? '▲' : s.kind === 'queue' ? (i === 0 ? t('viz.front') : i === s.items.length - 1 ? t('viz.back') : '') : i}
                 </span>
@@ -302,10 +305,16 @@ function StructureBody({ s, before, focus = false, focusIndex = -1, focusField =
               </div>
             ))}
           </div>
+          <RangeLegend ranges={s.ranges} />
+          </>
         )}
       </div>
     )
   }
+
+  if (s.kind === 'buckets') return <div className="min-w-0 max-w-full overflow-x-auto">{label}<BucketsView s={s} /></div>
+  if (s.kind === 'graph') return <div className="min-w-0 max-w-full overflow-x-auto">{label}<GraphView s={s} /></div>
+  if (s.kind === 'canvas') return <div className="min-w-0 max-w-full">{label}<CanvasView s={s} /></div>
 
   if (s.kind === 'table') {
     const text = [s.columns.join(' | '), ...s.rows.map((r) => r.join(' | '))].join('\n')
@@ -322,6 +331,7 @@ function StructureBody({ s, before, focus = false, focusIndex = -1, focusField =
       <div className="rounded-lg border-2 border-obj/30 bg-obj-soft min-w-[8rem]">
         <div className="px-3 py-1 border-b border-obj/30 text-xs font-mono">
           <span className="text-obj">{s.type || 'object'}</span> {s.name}
+          {s.id && <span className="ml-1.5 rounded bg-cobalt text-white px-1 text-[10px] font-bold">{s.id}</span>}
         </div>
         <table className="text-xs font-mono">
           <tbody>
@@ -330,7 +340,7 @@ function StructureBody({ s, before, focus = false, focusIndex = -1, focusField =
               return (
                 <tr key={i} className={on ? 'bg-cobalt-soft' : ''}>
                   <td className={`px-3 py-0.5 ${on ? 'text-cobalt font-bold' : 'text-ink-muted'}`}>{on ? '▶ ' : ''}{f.name}</td>
-                  <td className="px-3 py-0.5 text-ink">{f.value}{was(f.value, before?.fields.find((x) => x.name === f.name)?.value)}</td>
+                  <td className="px-3 py-0.5 text-ink"><Ref v={f.value} />{was(f.value, before?.fields.find((x) => x.name === f.name)?.value)}</td>
                 </tr>
               )
             })}
@@ -366,25 +376,10 @@ function StructureBody({ s, before, focus = false, focusIndex = -1, focusField =
   }
 
   if (s.kind === 'matrix') {
-    const hit = (r: number, c: number) => (s.cells ?? []).some(([a, b]) => a === r && b === c)
-    const cols = Math.max(0, ...s.rows.map((r) => r.length))
     return (
       <div className="min-w-0 max-w-full overflow-x-auto">
         {label}
-        <table className="font-mono text-sm border-separate border-spacing-0">
-          <thead><tr><th />{Array.from({ length: cols }, (_, c) => <th key={c} className="text-[10px] font-normal text-ink-faint px-1">{c}</th>)}</tr></thead>
-          <tbody>
-            {s.rows.map((row, r) => (
-              <tr key={r}>
-                <th className={`text-[10px] font-normal pr-1.5 text-right ${r === fi ? 'text-cobalt font-bold' : 'text-ink-faint'}`}>{r === fi ? '▶' : r}</th>
-                {row.map((v, c) => (
-                  <td key={c} className={`min-w-[2.25rem] h-9 px-2 border-2 -ml-px -mt-px text-center ${cellClass(hit(r, c), r === fi && hit(r, c))} ${
-                    !hit(r, c) && r === fi ? 'bg-cobalt-soft/50' : ''}`}>{v}</td>
-                ))}
-              </tr>
-            ))}
-          </tbody>
-        </table>
+        <MatrixView s={s} before={before} focusRow={fi} />
       </div>
     )
   }
@@ -432,10 +427,206 @@ function StructureBody({ s, before, focus = false, focusIndex = -1, focusField =
       {label}
       <div className={`min-h-9 px-3 py-1 border-2 rounded flex flex-col justify-center font-mono text-sm text-ink ${
         focus ? 'border-cobalt bg-cobalt-soft font-bold' : before && before.value !== s.value ? 'border-ink bg-marker' : 'border-line bg-surface'}`}>
-        {s.value}
+        <Ref v={s.value} />
         {was(s.value, before?.value)}
       </div>
     </div>
+  )
+}
+
+/** A value that is a reference to an object ("→#1"): drawn as an arrow chip with the object's id. */
+function Ref({ v }: { v: string }) {
+  const m = /^→\s*(.+)$/.exec(v ?? '')
+  if (!m) return <>{v}</>
+  return <span className="inline-flex items-center gap-0.5 rounded bg-cobalt-soft text-cobalt font-bold px-1">→ {m[1]}</span>
+}
+
+const RANGE_BAR: Record<string, string> = { done: 'bg-ok', active: 'bg-cobalt', muted: 'bg-line' }
+const rangeAt = (ranges: VizRange[] | undefined, i: number) => (ranges ?? []).find((r) => r.from <= i && i <= r.to)
+const rangeCell = (ranges: VizRange[] | undefined, i: number) => {
+  const r = rangeAt(ranges, i)
+  return r?.tone === 'done' ? 'bg-ok/15' : r?.tone === 'muted' ? 'opacity-40' : ''
+}
+
+/** Under each cell: the colour of the marked part it belongs to (sorted part, window, lo..hi). */
+function RangeBar({ ranges, index }: { ranges?: VizRange[]; index: number }) {
+  if (!ranges?.length) return null
+  const r = rangeAt(ranges, index)
+  return <span className={`mt-0.5 h-1 w-full -ml-px ${r ? RANGE_BAR[r.tone] ?? RANGE_BAR.active : ''}`} aria-hidden />
+}
+
+function RangeLegend({ ranges }: { ranges?: VizRange[] }) {
+  if (!ranges?.length) return null
+  return (
+    <div className="mt-1 flex flex-wrap gap-x-3 text-[11px] text-ink-muted">
+      {ranges.map((r, k) => (
+        <span key={k} className="inline-flex items-center gap-1">
+          <span className={`inline-block w-3 h-1 rounded ${RANGE_BAR[r.tone] ?? RANGE_BAR.active}`} />
+          {r.label || r.tone} <span className="font-mono text-ink-faint">[{r.from}..{r.to}]</span>
+        </span>
+      ))}
+    </div>
+  )
+}
+
+/** A hash table with separate chaining: one row per bucket, its chain as linked boxes. */
+function BucketsView({ s }: { s: VizStructure }) {
+  const hit = (b: number, k: number) => (s.cells ?? []).some(([x, y]) => x === b && y === k)
+  return (
+    <div className="rounded-lg border-2 border-line bg-surface p-1.5 space-y-1">
+      {(s.buckets ?? []).map((chain, b) => {
+        const on = (s.cells ?? []).some(([x]) => x === b)
+        return (
+          <div key={b} className="flex items-center gap-1.5">
+            <span className={`w-7 h-7 shrink-0 rounded border-2 flex items-center justify-center font-mono text-[11px] ${on ? 'border-cobalt bg-cobalt-soft text-cobalt font-bold' : 'border-line bg-paper text-ink-muted'}`}>{b}</span>
+            {chain.length === 0 ? <span className="font-mono text-[11px] text-ink-faint">—</span> : chain.map((v, k) => (
+              <span key={k} className="flex items-center gap-1">
+                <span className="text-ink-faint text-[11px]" aria-hidden>→</span>
+                <span className={`min-w-[2rem] h-7 px-1.5 rounded border-2 flex items-center justify-center font-mono text-[12.5px] ${cellClass(hit(b, k))}`}>{v}</span>
+              </span>
+            ))}
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
+const NODE_CLS: Record<string, string> = {
+  current: 'fill-cobalt-soft stroke-cobalt', frontier: 'fill-marker-soft stroke-marker-deep', visited: 'fill-ok/20 stroke-ok',
+  done: 'fill-ok/45 stroke-ok', '': 'fill-surface stroke-line',
+}
+
+/** A graph: the nodes on a circle (in the order given, so they don't move between steps), the edges with weights,
+ *  the states of nodes (current / waiting / visited / done) and edges (examined now / chosen), notes (distances). */
+function GraphView({ s }: { s: VizStructure }) {
+  const { t } = useLanguage()
+  const nodes = s.nodes ?? [], edges = s.edges ?? []
+  if (!nodes.length) return <div className="h-9 px-3 border-2 border-dashed border-line rounded flex items-center text-[11px] text-ink-faint">{t('viz.empty')}</div>
+  const n = nodes.length, R = 18
+  const ring = n === 1 ? 0 : Math.max(62, n * 15)
+  const W = 2 * ring + 2 * R + 60, H = 2 * ring + 2 * R + 44
+  const pos = new Map(nodes.map((nd, i) => {
+    const a = -Math.PI / 2 + (2 * Math.PI * i) / n
+    return [nd.id, { x: W / 2 + ring * Math.cos(a), y: H / 2 + ring * Math.sin(a), a }]
+  }))
+  const both = new Set(edges.map((e) => `${e.from}>${e.to}`))
+  const states = [...new Set(nodes.map((nd) => nd.state ?? '').filter(Boolean))]
+  return (
+    <div>
+      <svg width={W} height={H} className="block" role="img" aria-label={nodes.map((nd) => nd.label + (nd.note ? ` (${nd.note})` : '')).join(', ')}>
+        <defs>
+          {['line', 'active', 'tree'].map((k) => (
+            <marker key={k} id={`ah-${k}`} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M0,0 L10,5 L0,10 z" className={k === 'active' ? 'fill-marker-deep' : k === 'tree' ? 'fill-cobalt' : 'fill-ink-faint'} />
+            </marker>
+          ))}
+        </defs>
+        {edges.map((e, k) => {
+          const a = pos.get(e.from)!, b = pos.get(e.to)!
+          const dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy) || 1
+          // two opposite directed edges: bend them apart
+          const bend = s.directed && both.has(`${e.to}>${e.from}`) ? 14 : 0
+          const nx = -dy / d, ny = dx / d
+          const x1 = a.x + (dx / d) * R, y1 = a.y + (dy / d) * R, x2 = b.x - (dx / d) * (R + (s.directed ? 3 : 0)), y2 = b.y - (dy / d) * (R + (s.directed ? 3 : 0))
+          const cx = (x1 + x2) / 2 + nx * bend, cy = (y1 + y2) / 2 + ny * bend
+          const kind = e.state === 'active' ? 'active' : e.state === 'tree' ? 'tree' : 'line'
+          return (
+            <g key={k}>
+              <path d={`M${x1},${y1} Q${cx},${cy} ${x2},${y2}`} fill="none" strokeWidth={kind === 'line' ? 2 : 3.5}
+                strokeDasharray={kind === 'active' ? '6 4' : undefined}
+                className={kind === 'active' ? 'stroke-marker-deep' : kind === 'tree' ? 'stroke-cobalt' : 'stroke-line'}
+                markerEnd={s.directed ? `url(#ah-${kind})` : undefined} />
+              {e.label && (
+                <text x={(x1 + x2) / 2 + nx * (bend + 8)} y={(y1 + y2) / 2 + ny * (bend + 8)} textAnchor="middle" dominantBaseline="central"
+                  stroke="white" strokeWidth={4} paintOrder="stroke" className="font-mono text-[11px] font-bold fill-ink-soft">{e.label}</text>
+              )}
+            </g>
+          )
+        })}
+        {nodes.map((nd) => {
+          const p = pos.get(nd.id)!
+          const st = nd.state ?? ''
+          return (
+            <g key={nd.id}>
+              <circle cx={p.x} cy={p.y} r={R} strokeWidth={st === 'current' ? 3.5 : 2} className={NODE_CLS[st] ?? NODE_CLS['']} />
+              <text x={p.x} y={p.y} textAnchor="middle" dominantBaseline="central" className={`font-mono text-[12px] fill-ink ${st === 'current' ? 'font-bold' : ''}`}>
+                {nd.label.length > 4 ? nd.label.slice(0, 3) + '…' : nd.label}
+              </text>
+              {nd.note && (
+                <text x={p.x + Math.cos(p.a) * (R + 13)} y={p.y + Math.sin(p.a) * (R + 11)} textAnchor="middle" dominantBaseline="central"
+                  stroke="white" strokeWidth={4} paintOrder="stroke" className="font-mono text-[11px] font-bold fill-cobalt">{nd.note}</text>
+              )}
+            </g>
+          )
+        })}
+      </svg>
+      {states.length > 0 && (
+        <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-ink-muted">
+          {states.map((st) => (
+            <span key={st} className="inline-flex items-center gap-1">
+              <svg width="12" height="12" aria-hidden><circle cx="6" cy="6" r="5" strokeWidth="2" className={NODE_CLS[st]} /></svg>{t(`viz.node.${st}` as any)}
+            </span>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+const SHAPE_CLS: Record<string, string> = {
+  main: 'stroke-ink fill-ink/10', accent: 'stroke-cobalt fill-cobalt/25', muted: 'stroke-ink-faint fill-line/40',
+  ok: 'stroke-ok fill-ok/25', bad: 'stroke-bad fill-bad/25',
+}
+const SHAPE_TEXT: Record<string, string> = { main: 'fill-ink', accent: 'fill-cobalt', muted: 'fill-ink-muted', ok: 'fill-ok', bad: 'fill-bad' }
+
+/** What the program draws (a form, a game scene, a plot) in its own coordinates: a screen (y down, one scale so
+ *  circles stay round) or a plot (y up, each axis scaled to fill the box). Highlighted shapes get a marker ring. */
+function CanvasView({ s }: { s: VizStructure }) {
+  const W = s.width || 400, H = s.height || 300, math = s.axes === 'math'
+  const BW = 300, BH = 230
+  let sx = BW / W, sy = BH / H
+  if (!math) sx = sy = Math.min(sx, sy)
+  const L = math ? 30 : 8, T = 10, R = 44, B = math ? 20 : 10
+  const px = (x: number) => L + x * sx, py = (y: number) => T + (math ? H - y : y) * sy
+  const k = Math.min(sx, sy)
+  return (
+    <svg width={L + W * sx + R} height={T + H * sy + B} className="block overflow-visible" role="img"
+      aria-label={(s.shapes ?? []).map((sh) => sh.label).filter(Boolean).join(', ')}>
+      <rect x={px(0)} y={T} width={W * sx} height={H * sy} className="fill-surface stroke-line" strokeWidth={2} />
+      {math && <>
+        <text x={px(0)} y={T + H * sy + 13} textAnchor="middle" className="fill-ink-faint font-mono text-[10px]">0</text>
+        <text x={px(W)} y={T + H * sy + 13} textAnchor="middle" className="fill-ink-faint font-mono text-[10px]">{W}</text>
+        <text x={L - 4} y={T + 4} textAnchor="end" className="fill-ink-faint font-mono text-[10px]">{H}</text>
+      </>}
+      {(s.shapes ?? []).map((sh, i) => {
+        const cls = SHAPE_CLS[sh.tone] ?? SHAPE_CLS.main, tc = SHAPE_TEXT[sh.tone] ?? SHAPE_TEXT.main
+        const sw = sh.highlight ? 3 : 2
+        const lbl = (x: number, y: number, anchor: 'start' | 'middle' = 'start') => sh.label && (
+          <text x={x} y={y} textAnchor={anchor} dominantBaseline="central" stroke="white" strokeWidth={3} paintOrder="stroke"
+            className={`font-mono text-[11px] ${tc} ${sh.highlight ? 'font-bold' : ''}`}>{sh.label}</text>)
+        if (sh.type === 'rect') {
+          const x = px(sh.x), y = math ? py(sh.y + sh.h) : py(sh.y), w = sh.w * sx, h = sh.h * sy
+          return <g key={i}>
+            {sh.highlight && <rect x={x - 4} y={y - 4} width={w + 8} height={h + 8} rx={5} fill="none" strokeWidth={2.5} className="stroke-marker" />}
+            <rect x={x} y={y} width={w} height={h} rx={3} strokeWidth={sw} className={cls} />{lbl(x + w / 2, y + h / 2, 'middle')}</g>
+        }
+        if (sh.type === 'circle' || sh.type === 'point') {
+          const r = sh.type === 'point' ? 4 : Math.max(3, sh.r * k), cx = px(sh.x), cy = py(sh.y)
+          return <g key={i}>
+            {sh.highlight && <circle cx={cx} cy={cy} r={r + 5} fill="none" strokeWidth={2.5} className="stroke-marker" />}
+            <circle cx={cx} cy={cy} r={r} strokeWidth={sw} className={cls} />{lbl(cx + r + 4, cy)}</g>
+        }
+        if (sh.type === 'line') {
+          const x1 = px(sh.x), y1 = py(sh.y), x2 = px(sh.x2), y2 = py(sh.y2)
+          return <g key={i}>
+            {sh.highlight && <line x1={x1} y1={y1} x2={x2} y2={y2} strokeWidth={8} strokeLinecap="round" className="stroke-marker/60" />}
+            <line x1={x1} y1={y1} x2={x2} y2={y2} strokeWidth={sw} strokeLinecap="round" className={cls} />
+            {lbl((x1 + x2) / 2, (y1 + y2) / 2 - 11, 'middle')}</g>
+        }
+        return <g key={i}>{lbl(px(sh.x), py(sh.y))}</g>
+      })}
+    </svg>
   )
 }
 
@@ -455,8 +646,8 @@ function Pointers({ pointers, index }: { pointers?: VizPointer[]; index: number 
 function FrameContext({ frame, prev }: { frame: VizFrame; prev?: VizFrame }) {
   const { t } = useLanguage()
   const vars = frame.variables ?? []
-  const calls = frame.calls ?? []
-  if (!vars.length && !calls.length && !frame.condition) return null
+  const calls = (frame.calls ?? []).map(asCall)
+  if (!vars.length && !calls.length && !frame.condition && !frame.returned) return null
   const before = new Map((prev?.variables ?? []).map((v) => [v.name, v.value]))
   return (
     <div className="space-y-3">
@@ -470,20 +661,15 @@ function FrameContext({ frame, prev }: { frame: VizFrame; prev?: VizFrame }) {
           </span>
         </div>
       )}
-      {calls.length > 0 && (
-        <div>
-          <p className="panel-title mb-1.5">{t('viz.calls')}</p>
-          <ol className="space-y-1">
-            {calls.map((c, i) => (
-              <li key={i} style={{ marginLeft: `${i * 14}px` }}
-                className={`flex items-center gap-1.5 font-mono text-[12.5px] ${i === calls.length - 1 ? 'font-bold text-ink' : 'text-ink-muted'}`}>
-                {i > 0 && <CornerDownRight size={12} className="text-ink-faint" />}
-                <span className={`rounded px-1.5 py-0.5 ${i === calls.length - 1 ? 'bg-marker' : 'bg-paper border border-line-soft'}`}>{c}</span>
-              </li>
-            ))}
-          </ol>
+      {frame.returned && (
+        <div className="flex items-center gap-2 rounded-lg border-2 border-ok/40 bg-ok/10 px-3 py-1.5 font-mono text-[13px]">
+          <Undo2 size={14} className="text-ok shrink-0" />
+          <span className="min-w-0 truncate">{frame.returned.call}</span>
+          <span className="text-[11px] font-sans font-bold text-ink-muted">{t('viz.returns')}</span>
+          <span className="rounded bg-ok text-white font-bold px-1.5">{frame.returned.value || '—'}</span>
         </div>
       )}
+      {calls.length > 0 && <CallStack calls={calls} prev={(prev?.calls ?? []).map(asCall)} runningLocals={!vars.length} />}
       {vars.length > 0 && (
         <div>
           <p className="panel-title mb-1.5">{t('viz.variables')}</p>
@@ -495,12 +681,135 @@ function FrameContext({ frame, prev }: { frame: VizFrame; prev?: VizFrame }) {
                 <span key={v.name} className={`inline-flex items-baseline gap-1.5 rounded-md border-2 px-2 py-0.5 font-mono text-[12.5px] ${
                   changed ? 'border-ink bg-marker' : 'border-line bg-surface'}`}>
                   <span className="text-ink-muted">{v.name}</span>
-                  <span className="font-bold">{v.value}</span>
+                  <span className="font-bold"><Ref v={v.value} /></span>
                   {changed && old !== undefined && old !== v.value && <span className="text-[10px] text-ink-faint line-through" title={t('viz.was')}>{old}</span>}
                 </span>
               )
             })}
           </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+const asCall = (c: VizCall | string): VizCall => (typeof c === 'string' ? { call: c, locals: [], waiting: '' } : c)
+
+/** The call stack as frames, outermost first: each call with its own locals (the n of every call at once), what it
+ *  waits for, and the running call (last) marked. A call that is new in this moment is flagged. */
+function CallStack({ calls, prev, runningLocals = true }: { calls: VizCall[]; prev: VizCall[]; runningLocals?: boolean }) {
+  const { t } = useLanguage()
+  const flat = calls.length === 1 && !calls[0].locals.length && /^main\b/.test(calls[0].call)
+  if (flat) return null          // a flat program: nothing to learn from "main()"
+  return (
+    <div>
+      <p className="panel-title mb-1.5">{t('viz.calls')} <span className="font-normal normal-case tracking-normal text-ink-faint">· {t('viz.depth', { n: calls.length - (/^main\b/.test(calls[0].call) ? 1 : 0) })}</span></p>
+      <ol className="space-y-1">
+        {calls.map((c, i) => {
+          const running = i === calls.length - 1
+          const isNew = running && calls.length > prev.length
+          const old = new Map((prev[i]?.call === c.call ? prev[i].locals : []).map((v) => [v.name, v.value]))
+          return (
+            <li key={i} style={{ marginLeft: `${Math.min(i, 8) * 12}px` }}
+              className={`rounded-md border-2 px-2 py-1 font-mono text-[12.5px] ${running ? 'border-ink bg-marker-soft' : 'border-line-soft bg-paper/60 text-ink-muted'}`}>
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {i > 0 && <CornerDownRight size={12} className="text-ink-faint shrink-0" />}
+                <span className={running ? 'font-bold text-ink' : ''}>{c.call}</span>
+                {isNew && <span className="rounded bg-cobalt text-white font-sans text-[10px] font-bold px-1">{t('viz.newCall')}</span>}
+                {(running && !runningLocals ? [] : c.locals).map((v) => {   // the running call's variables are listed below
+                  const changed = old.has(v.name) && old.get(v.name) !== v.value
+                  return (
+                    <span key={v.name} className={`rounded border px-1 text-[11.5px] ${changed ? 'border-ink bg-marker text-ink' : 'border-line bg-surface'}`}>
+                      {v.name}=<b>{v.value}</b>
+                    </span>
+                  )
+                })}
+                {c.waiting && !running && <span className="ml-auto font-sans text-[11px] text-ink-faint">{t('viz.waitsFor', { call: c.waiting })}</span>}
+              </div>
+            </li>
+          )
+        })}
+      </ol>
+    </div>
+  )
+}
+
+const TONE_BG: Record<string, string> = {
+  visited: 'bg-ok/25', path: 'bg-cobalt/25', blocked: 'bg-ink/75 text-white', done: 'bg-paper text-ink-muted',
+}
+const TONE_SWATCH: Record<string, string> = {
+  visited: 'bg-ok/25 border-ok/60', path: 'bg-cobalt/25 border-cobalt/70', blocked: 'bg-ink/75 border-ink', done: 'bg-paper border-line',
+}
+
+/** A matrix / grid / DP table as tiles: the cell being processed (cursor), the cells written and read in this
+ *  moment, lasting groups (visited, the current path…) with a legend, row / column index pointers, real row /
+ *  column labels, and the previous value of a changed cell. */
+function MatrixView({ s, before, focusRow }: { s: VizStructure; before?: VizStructure; focusRow: number }) {
+  const { t } = useLanguage()
+  const key = (r: number, c: number) => `${r},${c}`
+  const set = (cells?: number[][]) => new Set((cells ?? []).map(([r, c]) => key(r, c)))
+  const changed = set(s.cells), read = set(s.read)
+  const cursor = s.cursor ? key(s.cursor[0], s.cursor[1]) : ''
+  const groups = s.groups ?? []
+  const tone = new Map<string, string>()
+  for (const g of groups) for (const [r, c] of g.cells) tone.set(key(r, c), g.tone)   // later groups win (path over visited)
+  const cols = Math.max(0, ...s.rows.map((r) => r.length))
+  const size = cols <= 8 ? 'w-9 h-9 text-sm' : cols <= 12 ? 'w-8 h-8 text-[12.5px]' : 'w-7 h-7 text-[11px]'
+  const rowPtr = (r: number) => (s.pointers ?? []).filter((p) => p.axis !== 'col' && p.index === r).map((p) => p.name).join(',')
+  const colPtr = (c: number) => (s.pointers ?? []).filter((p) => p.axis === 'col' && p.index === c).map((p) => p.name).join(',')
+  const hasColPtr = (s.pointers ?? []).some((p) => p.axis === 'col')
+  const activeRow = s.cursor ? s.cursor[0] : focusRow
+  const cellCls = (r: number, c: number) => {
+    const k = key(r, c), bg = TONE_BG[tone.get(k) ?? ''] ?? 'bg-surface'
+    if (k === cursor) return `border-cobalt ring-2 ring-cobalt/50 font-bold ${changed.has(k) ? 'bg-marker' : tone.has(k) ? bg : 'bg-cobalt-soft'}`
+    if (changed.has(k)) return 'border-ink bg-marker font-bold'
+    if (read.has(k)) return `border-cobalt border-dashed ${bg}`
+    return `${tone.get(k) === 'path' ? 'border-cobalt/60' : tone.get(k) === 'visited' ? 'border-ok/50' : 'border-line'} ${bg}`
+  }
+  const legend: { cls: string; text: string }[] = []
+  if (cursor) legend.push({ cls: 'bg-cobalt-soft border-cobalt ring-2 ring-cobalt/50', text: t('viz.cellNow') })
+  if (changed.size) legend.push({ cls: 'bg-marker border-ink', text: t('viz.cellChanged') })
+  if (read.size) legend.push({ cls: 'bg-surface border-cobalt border-dashed', text: t('viz.cellRead') })
+  for (const g of groups) if (g.cells.length) legend.push({ cls: TONE_SWATCH[g.tone] ?? TONE_SWATCH.visited, text: g.label || g.tone })
+  return (
+    <div>
+      <table className="font-mono border-separate border-spacing-[3px] -m-[3px]">
+        <thead>
+          {hasColPtr && (
+            <tr><th />{Array.from({ length: cols }, (_, c) => (
+              <th key={c} className="text-[11px] font-bold text-cobalt leading-none">{colPtr(c) && <>{colPtr(c)}<br />↓</>}</th>
+            ))}</tr>
+          )}
+          <tr><th />{Array.from({ length: cols }, (_, c) => (
+            <th key={c} className={`text-[10px] font-normal px-0.5 ${s.cursor?.[1] === c ? 'text-cobalt font-bold' : 'text-ink-faint'}`}>{s.col_labels?.[c] ?? c}</th>
+          ))}</tr>
+        </thead>
+        <tbody>
+          {s.rows.map((row, r) => (
+            <tr key={r}>
+              <th className={`text-[10px] font-normal pr-1 text-right whitespace-nowrap ${r === activeRow ? 'text-cobalt font-bold' : 'text-ink-faint'}`}>
+                {rowPtr(r) && <span className="text-[11px] text-cobalt font-bold mr-1">{rowPtr(r)}→</span>}
+                {s.row_labels?.[r] ?? r}
+              </th>
+              {row.map((v, c) => {
+                const old = before?.rows?.[r]?.[c]
+                const was = changed.has(key(r, c)) && old !== undefined && old !== v
+                return (
+                  <td key={c} className={`${size} p-0 rounded-md border-2 text-center align-middle relative ${cellCls(r, c)}`}>
+                    <span className="block leading-none">{v}</span>
+                    {was && <span className="block text-[9px] leading-none text-ink-faint line-through mt-0.5" title={t('viz.was')}>{old || '∅'}</span>}
+                  </td>
+                )
+              })}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {legend.length > 0 && (
+        <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-ink-muted">
+          {legend.map((l) => (
+            <span key={l.text} className="inline-flex items-center gap-1"><span className={`inline-block w-3 h-3 rounded-sm border-2 ${l.cls}`} />{l.text}</span>
+          ))}
         </div>
       )}
     </div>
@@ -520,6 +829,8 @@ function TreeView({ nodes, marked }: { nodes: VizNode[]; marked: string[] }) {
   }
   for (const [k, list] of kids) kids.set(k, [...list].sort((a, b) => (a.side === 'R' ? 1 : 0) - (b.side === 'R' ? 1 : 0)))
   const pos = new Map<string, { x: number; y: number }>()
+  // a recursion tree (its nodes have a state): each call centred over its calls, in the order they were made
+  const callTree = nodes.some((n) => n.state)
   let col = 0
   const seen = new Set<string>()
   // binary nodes (children marked L / R): in-order — left subtree, the node, right subtree (a BST reads left to
@@ -528,7 +839,7 @@ function TreeView({ nodes, marked }: { nodes: VizNode[]; marked: string[] }) {
     if (seen.has(n.id)) return
     seen.add(n.id)
     const ch = kids.get(n.id) ?? []
-    if (ch.length && ch.length <= 2 && ch.every((c) => c.side === 'L' || c.side === 'R')) {
+    if (!callTree && ch.length && ch.length <= 2 && ch.every((c) => c.side === 'L' || c.side === 'R')) {
       ch.filter((c) => c.side === 'L').forEach((c) => place(c, depth + 1))
       pos.set(n.id, { x: col++, y: depth })
       ch.filter((c) => c.side === 'R').forEach((c) => place(c, depth + 1))
@@ -540,24 +851,36 @@ function TreeView({ nodes, marked }: { nodes: VizNode[]; marked: string[] }) {
     pos.set(n.id, { x: (Math.min(...xs) + Math.max(...xs)) / 2, y: depth })
   }
   for (const r of kids.get('') ?? []) place(r, 0)
-  const W = 52, H = 58, R = 17
+  const R = 17
+  const wOf = (n: VizNode) => Math.max(2 * R, Math.round(n.label.length * 7.4 + 16))
+  const W = Math.max(52, ...nodes.map((n) => wOf(n) + 10))
+  const withValues = nodes.some((n) => n.value)
+  const H = withValues ? 70 : 58
   const maxX = Math.max(...[...pos.values()].map((p) => p.x)), maxY = Math.max(...[...pos.values()].map((p) => p.y))
   const at = (id: string) => { const p = pos.get(id)!; return { cx: p.x * W + W / 2, cy: p.y * H + R + 3 } }
+  const state = new Map(nodes.map((n) => [n.id, n.state ?? '']))
   return (
-    <svg width={(maxX + 1) * W} height={(maxY + 1) * H} className="block" role="img" aria-label={nodes.map((n) => n.label).join(', ')}>
+    <svg width={(maxX + 1) * W} height={(maxY + 1) * H + (withValues ? 4 : 0)} className="block" role="img" aria-label={nodes.map((n) => n.label + (n.value ? ' = ' + n.value : '')).join(', ')}>
       {nodes.filter((n) => n.parent && pos.has(n.parent) && pos.has(n.id)).map((n) => {
         const a = at(n.parent), b = at(n.id)
-        return <line key={`e-${n.id}`} x1={a.cx} y1={a.cy} x2={b.cx} y2={b.cy} stroke="currentColor" strokeWidth={2} className="text-line" />
+        const live = state.get(n.id) === 'active'
+        return <line key={`e-${n.id}`} x1={a.cx} y1={a.cy} x2={b.cx} y2={b.cy} strokeWidth={live ? 2.5 : 2}
+          className={live ? 'stroke-cobalt' : 'stroke-line'} />
       })}
       {nodes.filter((n) => pos.has(n.id)).map((n) => {
         const { cx, cy } = at(n.id)
-        const on = marked.includes(n.id)
+        const on = marked.includes(n.id), st = n.state ?? ''
+        const w = wOf(n)
+        const shape = on ? 'fill-marker stroke-ink' : st === 'active' ? 'fill-cobalt-soft stroke-cobalt' : st === 'done' ? 'fill-paper stroke-line' : 'fill-surface stroke-line'
         return (
           <g key={n.id}>
-            <circle cx={cx} cy={cy} r={R} strokeWidth={2} className={on ? 'fill-marker stroke-ink' : 'fill-surface stroke-line'} />
-            <text x={cx} y={cy} textAnchor="middle" dominantBaseline="central" className={`font-mono text-[12px] ${on ? 'font-bold' : ''} fill-ink`}>
-              {n.label.length > 5 ? n.label.slice(0, 4) + '…' : n.label}
-            </text>
+            <rect x={cx - w / 2} y={cy - R} width={w} height={2 * R} rx={R} strokeWidth={on || st === 'active' ? 2.5 : 2} className={shape} />
+            <text x={cx} y={cy} textAnchor="middle" dominantBaseline="central"
+              className={`font-mono text-[12px] ${on ? 'font-bold fill-ink' : st === 'done' ? 'fill-ink-muted' : 'fill-ink'}`}>{n.label}</text>
+            {n.value && (
+              <text x={cx} y={cy + R + 11} textAnchor="middle" stroke="white" strokeWidth={4} paintOrder="stroke" strokeLinejoin="round"
+                className="font-mono text-[11px] font-bold fill-ok">= {n.value}</text>
+            )}
           </g>
         )
       })}

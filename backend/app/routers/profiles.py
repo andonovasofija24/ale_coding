@@ -25,6 +25,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import get_current_user
+from app.core import passwords
 from app.core.security import avatar_signature, avatar_url, hash_password, verify_password
 from app.database import get_db
 from app.core import accounts
@@ -140,6 +141,9 @@ async def change_password(body: PasswordIn, db: AsyncSession = Depends(get_db), 
         raise HTTPException(status_code=400, detail="Use Microsoft sign-in")
     if not await run_in_threadpool(verify_password, body.current, user.password_hash):
         raise HTTPException(status_code=400, detail="Current password is wrong")
+    # students and teachers: a strong one (the admin's password comes from .env and isn't checked)
+    if user.role != "admin" and passwords.problems(body.new, user.email, user.name):
+        raise HTTPException(status_code=422, detail="auth.weakPassword")
     user.password_hash = await run_in_threadpool(hash_password, body.new)
     await db.commit()
 

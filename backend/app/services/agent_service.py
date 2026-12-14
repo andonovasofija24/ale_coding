@@ -5,6 +5,7 @@ Every call is timed and recorded for the monitoring dashboard, see observability
 """
 import asyncio
 import json
+import logging
 import re
 import time
 from contextvars import ContextVar
@@ -914,81 +915,43 @@ Give your suggestions.{_curr()}{_language_reminder(response_language)}"""
 # Test-case visualization (step-by-step trace of an example test)
 # ---------------------------------------------------------------------------
 
-VISUALIZE_SYSTEM_PROMPT = """You are a C++ tutor who helps students UNDERSTAND a programming task by visualizing
-how an example test runs, step by step, assuming a CORRECT solution.
+from app.services.viz_prompt import VISUALIZE_SYSTEM_PROMPT  # noqa: E402  (its own file: it is long)
 
-You get: the task requirements, a reference solution (for computing correct behaviour only — never show its
-code), and one example test. A test is either:
-- "code_sample": a snippet that calls the student's classes/functions (inside main() in C/C++/Java,
-  appended after the solution in Python), or
-- "stdin_stdout": a full program reads the given standard input and prints output.
-For SQL tasks the test code creates and fills tables and the solution is a query. Then each frame is one
-logical step of evaluating the query (FROM/JOIN, WHERE, GROUP BY + aggregates, HAVING, SELECT, ORDER BY),
-"line" is 0, "code" names the clause (e.g. "JOIN ocena ON ..."), "structures" show the input tables and the
-intermediate result as "table" structures (highlight the rows that are kept/joined/changed), and "output" is
-the final result table only in the last frame (header line, then rows, cells separated by " | ").
+_STRUCT_KINDS = ("stack", "array", "queue", "object", "value", "table", "matrix", "map", "linked", "tree",
+                 "buckets", "graph", "canvas")
+MAX_FRAMES = 120
+MATRIX_MAX = 20     # the prompt asks for at most 12 × 12; a little more is still drawn
+GROUP_TONES = ("visited", "path", "blocked", "done")
+RANGE_TONES = ("done", "active", "muted")
+NODE_STATES = ("current", "frontier", "visited", "done")
+SHAPE_TONES = ("main", "accent", "muted", "ok", "bad")
 
-Produce a short trace of "frames". Each frame is one meaningful moment of execution (usually one statement of
-the test; for stdin tests, one logical processing step such as reading a value or handling one input line).
-For each frame describe the state AFTER that moment:
-- "line": 1-based line number in the test snippet that is executing (for stdin tests, the line of stdin being
-  processed, or 0 if not tied to a line),
-- "code": that line's text (or a short description for stdin tests),
-- "explanation": 1-2 short sentences: what happens and why, in plain language for a student,
-- "structures": the relevant data/objects and their state, each one of:
-    {"name": "s", "kind": "stack", "items": ["1", "2", "3"], "highlight": [2]}       (items bottom -> top)
-    {"name": "v", "kind": "array", "items": ["4", "7"], "highlight": []}             (array/vector/list)
-    {"name": "q", "kind": "queue", "items": ["a", "b"], "highlight": [0]}            (front -> back)
-    {"name": "c", "kind": "object", "type": "Circle", "fields": [{"name": "radius", "value": "5"}]}
-    {"name": "x", "kind": "value", "value": "42"}
-    {"name": "student", "kind": "table", "columns": ["id", "ime"], "rows": [["1", "Ана"], ["2", "Марко"]], "highlight": [1]}
-                                                                                     (SQL tables / intermediate results)
-    {"name": "m", "kind": "matrix", "rows": [["1", "2"], ["3", "4"]], "cells": [[1, 0]]}   (2D arrays; "cells" = [row, col]
-                                                                                     pairs that just changed / are read)
-    {"name": "freq", "kind": "map", "entries": [{"key": "a", "value": "2"}], "highlight": [0]}  (map / dict / set)
-    {"name": "head", "kind": "linked", "items": ["3", "7", "9"], "highlight": [1]}  (linked list, head -> tail)
-    {"name": "root", "kind": "tree", "nodes": [{"id": "1", "label": "8", "parent": ""}, {"id": "2", "label": "3",
-     "parent": "1", "side": "L"}], "highlight": ["2"]}                              (binary tree / heap / BST)
-  An array-like structure may also carry "pointers": [{"name": "i", "index": 2}] — the index variables pointing
-  into it right now (i, j, left, right, top…), drawn under the items.
-  "highlight" = indices of items that just changed or are being accessed (may be empty).
-  Show internal state only at the level a student thinks about (e.g. stack elements, not capacity/pointers),
-  unless the task is about that internal state.
-- "output": the COMPLETE program output so far (cumulative), exactly as printed.
-- "exception": the exception message if this frame throws/catches one, otherwise "".
-- "focus": the "name" of the structure being processed / explained RIGHT NOW (the one the student's eye should
-  be on), or "" if none; "focus_index": the index of the item / row being processed in it (-1 if not an item);
-  "focus_field": for an object, the field being processed ("" otherwise).
-- "why": 1-2 sentences on WHY this moment matters — its purpose in reaching the result (e.g. "×10 shifts the
-  digits left so the next digit fits in the units place: 4 → 47"). "" if the explanation already says it.
-- "tip": optionally ONE extra informative fact connected to this moment (a concept, a pitfall, real-world
-  use); "" in most frames — use it only where it really adds something.
-- "variables": EVERY simple local variable in scope and its value after this moment, e.g.
-  [{"name": "i", "value": "2", "changed": true}, {"name": "sum", "value": "7", "changed": false}]
-  ("changed": it got a new value in this frame). Arrays / objects go to "structures", not here.
-- "calls": the call stack, outermost first, with argument values, e.g. ["main()", "fact(n=3)", "fact(n=2)"]
-  (only ["main()"] in a flat program; [] for SQL).
-- "condition": when this moment evaluates a condition (if / while / for / ternary / WHERE), the condition with the
-  current values and its result: {"expr": "i < n  →  2 < 5", "value": true}; otherwise null.
-- "phase": a short name of the part of the run (e.g. "reading input", "loop: iteration 3 of 5", "recursion depth 2",
-  "printing the result"), the same for consecutive frames of one part.
 
-Rules:
-- Use as many frames as the student needs to understand the run — every meaningful moment, including each
-  loop iteration that teaches something (typically 6-40). For very long loops show the first iterations in
-  full, then one frame that summarizes the repetition, then the end. Skip trivial lines (#include, braces).
-  Keep values as strings.
-- The output of the last frame must equal the test's expected output.
-- Never reveal or describe the implementation of the solution — only observable behaviour and state.
+def _num(v, default: float = 0.0) -> float:
+    try:
+        x = float(v)
+        return x if abs(x) < 1e6 else default
+    except (TypeError, ValueError):
+        return default
 
-You MUST respond with valid JSON only, no markdown fences, in this format:
-{"frames": [ {"line": 1, "code": "...", "explanation": "...", "why": "", "tip": "", "phase": "...", "focus": "v",
-               "focus_index": 0, "focus_field": "", "variables": [...], "calls": ["main()"], "condition": null,
-               "structures": [...], "output": "", "exception": ""} ]}
-"""
 
-_STRUCT_KINDS = ("stack", "array", "queue", "object", "value", "table", "matrix", "map", "linked", "tree")
-MAX_FRAMES = 120  # only a safety limit: the AI decides how many moments the run needs
+def _clean_calls(calls) -> list[dict]:
+    """The call stack, outermost first: {"call", "locals", "waiting"} each (a plain string is a call without locals,
+    as in visualizations made before calls had them)."""
+    out = []
+    for c in calls or []:
+        if isinstance(c, dict):
+            name = str(c.get("call") or "").strip()
+            if not name:
+                continue
+            out.append({"call": name[:80], "waiting": str(c.get("waiting") or "")[:60],
+                        "locals": [{"name": str(v.get("name"))[:30], "value": str(v.get("value") if v.get("value") is not None else "")[:60]}
+                                   for v in (c.get("locals") or []) if isinstance(v, dict) and v.get("name")][:8]})
+        elif str(c or "").strip():
+            out.append({"call": str(c).strip()[:80], "locals": [], "waiting": ""})
+    if len(out) > 24:       # very deep: the outermost and the innermost calls, the middle as one entry
+        out = out[:4] + [{"call": f"… {len(out) - 20} …", "locals": [], "waiting": ""}] + out[-16:]
+    return out  # only a safety limit: the AI decides how many moments the run needs
 
 
 def _clean_frames(data: dict) -> list[dict]:
@@ -1012,6 +975,8 @@ def _clean_frames(data: dict) -> list[dict]:
             item = {"name": s(st.get("name")), "kind": kind, "type": s(st.get("type")),
                     "items": [], "highlight": [], "fields": [], "value": s(st.get("value")),
                     "columns": [], "rows": [], "cells": [], "entries": [], "nodes": [], "pointers": [], "marked": []}
+            if kind == "matrix":
+                item.update({"read": [], "cursor": None, "groups": [], "row_labels": [], "col_labels": []})
             if kind in ("stack", "array", "queue", "linked"):
                 item["items"] = [s(x) for x in (st.get("items") or [])][:50]
                 item["highlight"] = [h for h in (st.get("highlight") or [])
@@ -1019,20 +984,41 @@ def _clean_frames(data: dict) -> list[dict]:
                 item["pointers"] = [{"name": s(p.get("name"))[:12], "index": p["index"]}
                                     for p in (st.get("pointers") or []) if isinstance(p, dict)
                                     and isinstance(p.get("index"), int) and 0 <= p["index"] <= len(item["items"])][:6]
+                n = len(item["items"])
+                item["ranges"] = [{"from": max(0, r["from"]), "to": min(n - 1, r["to"]), "label": s(r.get("label"))[:24],
+                                   "tone": r.get("tone") if r.get("tone") in RANGE_TONES else "active"}
+                                  for r in (st.get("ranges") or []) if isinstance(r, dict) and isinstance(r.get("from"), int)
+                                  and isinstance(r.get("to"), int) and r["from"] <= r["to"] and r["from"] < n and r["to"] >= 0][:2]
             elif kind == "matrix":
-                item["rows"] = [[s(c) for c in r][:16] for r in (st.get("rows") or []) if isinstance(r, list)][:16]
-                item["cells"] = [[c[0], c[1]] for c in (st.get("cells") or []) if isinstance(c, list) and len(c) == 2
-                                 and all(isinstance(x, int) for x in c) and 0 <= c[0] < len(item["rows"])
-                                 and 0 <= c[1] < len(item["rows"][c[0]])]
+                rows = item["rows"] = [[s(c) for c in r][:MATRIX_MAX] for r in (st.get("rows") or [])
+                                       if isinstance(r, list)][:MATRIX_MAX]
+
+                def cells(v) -> list[list[int]]:
+                    return [[c[0], c[1]] for c in (v or []) if isinstance(c, list) and len(c) == 2
+                            and all(isinstance(x, int) for x in c) and 0 <= c[0] < len(rows) and 0 <= c[1] < len(rows[c[0]])]
+                item["cells"], item["read"] = cells(st.get("cells")), cells(st.get("read"))
+                cur = cells([st.get("cursor")])
+                item["cursor"] = cur[0] if cur else None
+                width = max((len(r) for r in rows), default=0)
+                item["pointers"] = [{"name": s(p.get("name"))[:12], "axis": "col" if s(p.get("axis")) == "col" else "row",
+                                     "index": p["index"]}
+                                    for p in (st.get("pointers") or []) if isinstance(p, dict) and isinstance(p.get("index"), int)
+                                    and 0 <= p["index"] < (width if s(p.get("axis")) == "col" else len(rows))][:4]
+                item["groups"] = [{"label": s(g.get("label"))[:40], "tone": g.get("tone") if g.get("tone") in GROUP_TONES else "visited",
+                                   "cells": cells(g.get("cells"))}
+                                  for g in (st.get("groups") or []) if isinstance(g, dict)][:3]
+                item["row_labels"] = [s(x)[:12] for x in (st.get("row_labels") or [])][:len(rows)]
+                item["col_labels"] = [s(x)[:12] for x in (st.get("col_labels") or [])][:width]
             elif kind == "map":
                 item["entries"] = [{"key": s(e.get("key")), "value": s(e.get("value"))}
                                    for e in (st.get("entries") or []) if isinstance(e, dict)][:30]
                 item["highlight"] = [h for h in (st.get("highlight") or [])
                                      if isinstance(h, int) and 0 <= h < len(item["entries"])]
             elif kind == "tree":
-                nodes = [{"id": s(n.get("id")), "label": s(n.get("label")), "parent": s(n.get("parent")),
-                          "side": "R" if s(n.get("side")).upper().startswith("R") else "L"}
-                         for n in (st.get("nodes") or []) if isinstance(n, dict) and s(n.get("id"))][:40]
+                nodes = [{"id": s(n.get("id")), "label": s(n.get("label"))[:24], "parent": s(n.get("parent")),
+                          "side": "R" if s(n.get("side")).upper().startswith("R") else "L",
+                          "value": s(n.get("value"))[:16], "state": n.get("state") if n.get("state") in ("active", "done") else ""}
+                         for n in (st.get("nodes") or []) if isinstance(n, dict) and s(n.get("id"))][:60]
                 item["nodes"] = nodes
                 ids = {n["id"] for n in nodes}
                 item["marked"] = [s(h) for h in (st.get("highlight") or []) if s(h) in ids]
@@ -1044,6 +1030,35 @@ def _clean_frames(data: dict) -> list[dict]:
             elif kind == "object":
                 item["fields"] = [{"name": s(fl.get("name")), "value": s(fl.get("value"))}
                                   for fl in (st.get("fields") or []) if isinstance(fl, dict)][:20]
+                item["id"] = s(st.get("id"))[:12]
+            elif kind == "buckets":
+                b = item["buckets"] = [[s(x) for x in (bk if isinstance(bk, list) else [])][:12]
+                                       for bk in (st.get("buckets") or [])][:32]
+                item["cells"] = [[h[0], h[1]] for h in (st.get("highlight") or []) if isinstance(h, list) and len(h) == 2
+                                 and all(isinstance(x, int) for x in h) and 0 <= h[0] < len(b) and 0 <= h[1] <= len(b[h[0]])]
+            elif kind == "graph":
+                gn = [{"id": s(x.get("id"))[:16], "label": s(x.get("label") or x.get("id"))[:16],
+                       "state": x.get("state") if x.get("state") in NODE_STATES else "", "note": s(x.get("note"))[:16]}
+                      for x in (st.get("nodes") or []) if isinstance(x, dict) and s(x.get("id"))][:20]
+                ids = {x["id"] for x in gn}
+                item["nodes"] = gn
+                item["directed"] = bool(st.get("directed"))
+                item["edges"] = [{"from": s(e.get("from")), "to": s(e.get("to")), "label": s(e.get("label"))[:12],
+                                  "state": e.get("state") if e.get("state") in ("active", "tree") else ""}
+                                 for e in (st.get("edges") or []) if isinstance(e, dict)
+                                 and s(e.get("from")) in ids and s(e.get("to")) in ids][:60]
+            elif kind == "canvas":
+                item["width"] = max(1.0, _num(st.get("width"), 400)); item["height"] = max(1.0, _num(st.get("height"), 300))
+                item["axes"] = "math" if st.get("axes") == "math" else "screen"
+                shapes = []
+                for sh in (st.get("shapes") or [])[:80]:
+                    if not isinstance(sh, dict) or sh.get("type") not in ("rect", "circle", "line", "point", "text"):
+                        continue
+                    shapes.append({"type": sh["type"], "x": _num(sh.get("x")), "y": _num(sh.get("y")), "w": _num(sh.get("w")),
+                                   "h": _num(sh.get("h")), "r": _num(sh.get("r")), "x2": _num(sh.get("x2")), "y2": _num(sh.get("y2")),
+                                   "label": s(sh.get("label"))[:40], "tone": sh.get("tone") if sh.get("tone") in SHAPE_TONES else "main",
+                                   "highlight": bool(sh.get("highlight"))})
+                item["shapes"] = shapes[:60]
             structs.append(item)
         line = f.get("line")
         focus = s(f.get("focus"))
@@ -1063,7 +1078,9 @@ def _clean_frames(data: dict) -> list[dict]:
             "phase": s(f.get("phase"))[:80],
             "variables": [{"name": s(v.get("name"))[:30], "value": s(v.get("value"))[:80], "changed": bool(v.get("changed"))}
                           for v in (f.get("variables") or []) if isinstance(v, dict) and s(v.get("name"))][:20],
-            "calls": [s(c)[:80] for c in (f.get("calls") or []) if s(c)][:12],
+            "calls": _clean_calls(f.get("calls")),
+            "returned": ({"call": s(r.get("call"))[:80], "value": s(r.get("value"))[:80]}
+                         if isinstance(r := f.get("returned"), dict) and s(r.get("call")) else None),
             "condition": ({"expr": s(cond.get("expr"))[:160], "value": bool(cond.get("value"))}
                           if isinstance(cond := f.get("condition"), dict) and s(cond.get("expr")) else None),
         })
@@ -1091,27 +1108,70 @@ async def visualize_test(
         numbered = "\n".join(f"{i + 1}: {ln}" for i, ln in enumerate(stdin.split("\n")))
         test_text = f"Type: stdin_stdout\nStandard input (line numbers added):\n{numbered}"
 
-    prompt = f"""Task requirements:
-{task_requirements}
+    note = teacher_note.strip()
+    prompt = f"""<task>
+{task_requirements.strip()}
+</task>
 
-Reference solution (for computing behaviour only — do not reveal it):
-{model_solution}
+<reference_solution>
+{model_solution.strip()}
+</reference_solution>
 
+<test>
 {test_text}
+</test>
 
-Expected output:
-{expected_output}
+<expected_output>
+{expected_output}</expected_output>
 
-Programming language: {_prog(prog_language)}
+<language>{_prog(prog_language)}</language>
 {f"""
-THE TEACHER'S INSTRUCTIONS FOR THIS VISUALIZATION (follow them — what to show, stress and explain):
-{teacher_note.strip()}
-""" if teacher_note.strip() else ""}
-Produce the step-by-step trace as JSON. The "explanation" texts are student-facing.{_language_reminder(response_language)}"""
+<teacher_instructions>
+{note}
+</teacher_instructions>
+""" if note else ""}
+Produce the step-by-step trace as JSON. The "explanation", "why", "tip", "phase" texts and group labels are
+student-facing.{_language_reminder(response_language)}"""
 
     agent = _make_agent(VISUALIZE_SYSTEM_PROMPT, response_language, prog_language)
-    result = await _invoke(agent, prompt, "visualize")
-    text = str(result)
+    frames = await _visualize_once(agent, prompt)
+    got = frames[-1]["output"]
+    if _same_output(got, expected_output, prog_language):
+        return frames
+    # The trace ends with a different output than the test expects: the model lost track somewhere. Once more, told
+    # where it went wrong; the better of the two is kept.
+    retry = _make_agent(VISUALIZE_SYSTEM_PROMPT, response_language, prog_language)
+    fix = (prompt + f"""
+
+<previous_attempt_problem>
+A previous trace of this test ended with the output
+{got!r}
+but the test prints
+{expected_output!r}
+Execute the reference solution again carefully, statement by statement, and produce a trace whose values follow
+that execution and whose last frame's output is exactly the expected output.
+</previous_attempt_problem>""")
+    try:
+        second = await _visualize_once(retry, fix)
+    except RuntimeError:
+        return frames
+    if _same_output(second[-1]["output"], expected_output, prog_language):
+        return second
+    observability.log_event("visualization output differs from the expected output", logging.WARNING)
+    return second
+
+
+def _same_output(got: str, expected: str, prog_language: str) -> bool:
+    """The trace's final output is the test's (trailing spaces / newlines and, for result tables, the spacing around
+    " | " do not count)."""
+    def norm(t: str) -> str:
+        lines = [ln.rstrip() for ln in (t or "").replace("\r\n", "\n").strip("\n").split("\n")]
+        return "\n".join(re.sub(r"\s*\|\s*", " | ", ln) for ln in lines)
+    return norm(got) == norm(expected)
+
+
+async def _visualize_once(agent, prompt: str) -> list[dict]:
+    text = str(await _invoke(agent, prompt, "visualize"))
     try:
         return _clean_frames(_parse_json_object(text))
     except (json.JSONDecodeError, ValueError) as e:

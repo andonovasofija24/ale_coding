@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import Editor from '@monaco-editor/react'
-import { FileCode2, Monitor, Paintbrush, RefreshCw, Smartphone, Braces } from 'lucide-react'
+import { FileCode2, Monitor, Paintbrush, RefreshCw, Smartphone, Braces, ExternalLink } from 'lucide-react'
 import { defineAleTheme, editorTheme } from './editorTheme'
 import { useLanguage } from '../i18n/LanguageContext'
 import { joinBundle, monacoLanguage, previewDocument, splitBundle, WebFile } from '../lib/web'
@@ -92,6 +92,20 @@ export function WebPreview({ code, initialMode = 'fit', hint = true }: { code: s
     return () => { if (timer.current) clearTimeout(timer.current) }
   }, [code])
 
+  // The page in its own window, as in an IDE: it follows the code while the window is open.
+  const win = useRef<Window | null>(null)
+  const [blocked, setBlocked] = useState(false)
+  useEffect(() => { if (win.current && !win.current.closed) showInWindow(win.current, doc, t('web.windowTitle')) }, [doc])
+  useEffect(() => () => { win.current = null }, [])
+  const openWindow = () => {
+    const w = win.current && !win.current.closed ? win.current : window.open('', '', 'width=1280,height=800')
+    setBlocked(!w)
+    if (!w) return
+    win.current = w
+    showInWindow(w, doc, t('web.windowTitle'))
+    w.focus()
+  }
+
   return (
     <div className="flex flex-col h-full min-h-[22rem]">
       <div className="flex items-center gap-1 pb-2">
@@ -105,7 +119,11 @@ export function WebPreview({ code, initialMode = 'fit', hint = true }: { code: s
         </div>
         <span className="flex-1" />
         <button className="btn-ghost btn-sm h-7 px-2" onClick={() => setNonce((n) => n + 1)} title={t('web.reload')} aria-label={t('web.reload')}><RefreshCw size={13} /></button>
+        <button className="btn-ghost btn-sm h-7 px-2 gap-1 text-[12px]" onClick={openWindow} title={t('web.openWindowHint')}>
+          <ExternalLink size={13} /> {t('web.openWindow')}
+        </button>
       </div>
+      {blocked && <p role="alert" className="mb-2 text-[12px] text-red-700">{t('web.popupBlocked')}</p>}
       <div ref={box} className="flex-1 rounded-lg border border-line bg-paper overflow-hidden relative">
         <iframe key={nonce} title={t('web.preview')} srcDoc={doc} sandbox="allow-scripts allow-modals allow-forms"
           className="bg-white border-0 absolute top-0 origin-top-left"
@@ -115,6 +133,27 @@ export function WebPreview({ code, initialMode = 'fit', hint = true }: { code: s
       {hint && <p className="mt-2 text-[11.5px] text-ink-muted">{t('web.previewHint')}</p>}
     </div>
   )
+}
+
+/**
+ * Puts the page into a window of its own. The window holds only our frame: the student's page runs inside it, in the
+ * same sandbox as the preview (no access to the app, its login or the network), at the window's full size, so media
+ * queries follow the window. A later call swaps the page in place (the window keeps its size and position).
+ */
+function showInWindow(w: Window, doc: string, title: string) {
+  try {
+    let frame = w.document.getElementById('ale-page') as HTMLIFrameElement | null
+    if (!frame) {
+      w.document.open()
+      w.document.write('<!doctype html><html><head><meta charset="utf-8"><title></title>'
+        + '<style>html,body{margin:0;height:100%;background:#fff}iframe{border:0;width:100%;height:100%;display:block}</style>'
+        + '</head><body><iframe id="ale-page" sandbox="allow-scripts allow-modals allow-forms"></iframe></body></html>')
+      w.document.close()
+      w.document.title = title
+      frame = w.document.getElementById('ale-page') as HTMLIFrameElement
+    }
+    frame.srcdoc = doc
+  } catch { /* the window was closed meanwhile */ }
 }
 
 /** Staff looking at a handed-in web page: the page itself (rendered, clickable) or its code. */

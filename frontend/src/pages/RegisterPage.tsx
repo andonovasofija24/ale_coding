@@ -6,6 +6,8 @@ import { useLanguage } from '../i18n/LanguageContext'
 import { profileApi } from '../services/api'
 import AuthLayout from '../components/AuthLayout'
 import PasswordInput from '../components/PasswordInput'
+import PasswordStrength from '../components/PasswordStrength'
+import { problems } from '../lib/password'
 import ProfileBasics from '../components/ProfileBasics'
 import { accountOf, squareJpeg } from '../lib/avatar'
 
@@ -29,6 +31,7 @@ export default function RegisterPage() {
     e.preventDefault()
     setError('')
     if (!kind) { setError(t('err.auth.emailDomain' as any)); return }
+    if (problems(password, email, name).length) { setError(t('err.auth.weakPassword')); return }
     if (!photo) { setError(t('reg.needPhoto')); return }
     if (kind === 'student' && !year) { setError(t('reg.needYear')); return }
     if (kind === 'teacher' && !title.trim()) { setError(t('reg.needTitle')); return }
@@ -69,8 +72,8 @@ export default function RegisterPage() {
         <div>
           <label htmlFor="password" className="field-label">{t('auth.password')} <span className="text-bad">*</span></label>
           <PasswordInput id="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)}
-            className="input" required minLength={6} />
-          <p className="field-hint">{t('auth.passwordHint')}</p>
+            className="input" required minLength={12} aria-describedby="pw-rules" />
+          <div id="pw-rules"><PasswordStrength password={password} email={email} name={name} onGenerate={setPassword} /></div>
         </div>
         {kind && (
           <div className="rounded-xl border-2 border-line bg-paper/60 p-4">

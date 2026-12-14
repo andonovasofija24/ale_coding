@@ -53,7 +53,13 @@ The agent uses **GPT-4o** via OpenAI and has three capabilities:
 Signing up asks for the basics: **name, profile picture**, and the **year of study** (students) or the **title**
 (teachers). The e-mail decides the account: `…@students.finki.ukim.mk` is a student, `…@finki.ukim.mk` a teacher;
 other e-mails cannot sign up (`STUDENT_EMAIL_DOMAINS` / `TEACHER_EMAIL_DOMAINS`). An account without the basics (e.g.
-made with Microsoft sign-in) is asked for them first (*/welcome*). The tour starts by itself only after signing up;
+made with Microsoft sign-in) is asked for them first (*/welcome*).
+
+**Strong passwords.** Students and teachers need a strong password — when signing up and when changing it: at least
+12 characters with lower- and upper-case letters, a digit and a symbol, without their name or e-mail, and not a
+well-known password with a few characters added (`Password123!`, `Finki2026!`). The form ticks the rules while typing
+and can generate one (to keep in a password manager). The server checks the same rules (`app/core/passwords.py`).
+The admin's password comes from `.env` (`ADMIN_PASSWORD`) and isn't checked. The tour starts by itself only after signing up;
 after any other sign-in ALE offers it, and it is always under *Guide*.
 
 | Who | What they do |

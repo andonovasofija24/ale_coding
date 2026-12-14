@@ -1123,6 +1123,33 @@ def _devops_tasks():
 SAMPLE_TASKS.extend(_devops_tasks())
 
 
+def _subject_tasks():
+    """Tasks for ВИ, ВП, Вовед во науката за податоци and НП (app/data/subject_tasks.py), each in a week of its plan."""
+    from app.data.subject_tasks import SUBJECT_TASKS
+    return [{"title": d["title"], "description": d["description"], "starter_code": d["starter_code"],
+             "model_solution": d["model_solution"], "language": d["language"], "content_lang": "mk",
+             "translations": d["translations"], "subject": d["subject"], "week": d["week"],
+             "test_cases": [{**tc, "order": i} for i, tc in enumerate(d["tests"])]} for d in SUBJECT_TASKS]
+
+
+SAMPLE_TASKS.extend(_subject_tasks())
+
+
+def _viz_tasks():
+    """Tasks whose first example comes with its visualization made (app/data/viz_tasks.py, app/data/viz/*.json)."""
+    from app.data.viz_tasks import VIZ_TASKS
+    return [{"title": d["title"], "description": d["description"], "starter_code": d["starter_code"],
+             "model_solution": d["model_solution"], "language": d["language"], "content_lang": "mk",
+             "translations": d["translations"], "subject": d["subject"], "week": d["week"], "viz": d["viz"],
+             "test_cases": [{**tc, "order": i} for i, tc in enumerate(d["tests"])]} for d in VIZ_TASKS]
+
+
+SAMPLE_TASKS.extend(_viz_tasks())
+# Subjects of the catalogue without a language that now have built-in tasks: their language (set only if empty).
+SUBJECT_LANGUAGES = {"F23L3S012": ["csharp"]}
+from app.data.subject_tasks import WEEK_OF  # noqa: E402
+
+
 def _diagram_task(task_data):
     """Sample diagram tasks: the model solution is one of SAMPLE_DIAGRAMS; the tests are made from it."""
     from app.services import diagrams
@@ -1203,8 +1230,8 @@ async def seed():
 
         # Sample tasks
         for task_data in SAMPLE_TASKS:
-            existing = await db.execute(select(Task).where(Task.title == task_data["title"]))
-            if existing.scalar_one_or_none():
+            existing = (await db.execute(select(Task).where(Task.title == task_data["title"]))).scalars().first()
+            if existing:
                 continue
 
             model_solution, test_cases = task_data["model_solution"], task_data["test_cases"]
@@ -1221,6 +1248,7 @@ async def seed():
                 content_lang=task_data.get("content_lang", "en"),
                 translations=task_data.get("translations") or ({"mk": MK[task_data["title"]]} if task_data["title"] in MK else {}),
                 subject_id=subject_ids.get(task_data.get("subject")),
+                week=task_data.get("week") or WEEK_OF.get(task_data["title"]),
             )
             db.add(task)
             await db.flush()
@@ -1243,40 +1271,80 @@ async def seed():
         await seed_subjects(db)
         await db.flush()
         await seed_plan(db)
+        await seed_visualizations(db)
         await db.commit()
         print("Seeding complete.")
 
 
-# An example 12-week plan for Структурно програмирање (the teachers change it in the subject's "Plan" tab)
-SP_PLAN = [
-    ("Вовед во C", "структура на програма\nпроменливи и основни типови\nprintf и scanf"),
-    ("Оператори и изрази", "аритметички, релациски и логички оператори\nконверзија на типови"),
-    ("Услови", "if / else\nswitch\nтернарен оператор"),
-    ("Циклуси", "while и do-while\nfor\nbreak и continue"),
-    ("Вгнездени циклуси", "вгнездени циклуси\nцифри на број\nделители, прости броеви"),
-    ("Функции", "дефинирање и повикување функции\nпараметри и враќање вредност"),
-    ("Рекурзија", "рекурзивни функции\nфакториел, Фибоначи, НЗД"),
-    ("Низи", "еднодимензионални низи\nвнесување и печатење низа\nбарање минимум / максимум"),
-    ("Пребарување и сортирање", "линеарно и бинарно пребарување\nсортирање со меурче и селекција"),
-    ("Матрици", "дводимензионални низи\nдијагонали, редици и колони"),
-    ("Стрингови", "низи од знаци\nstring.h: strlen, strcpy, strcmp"),
-    ("Покажувачи и структури", "покажувачи и адреси\nstruct\nдинамичка меморија: malloc, free"),
-]
+async def seed_visualizations(db):
+    """The ready visualizations of the built-in tasks that have one ("viz"): stored for the first example test in both
+    languages, if that test has none yet and the task is still as it was built in (its digest matches: after a
+    teacher's change the visualization is made again from the AI studio)."""
+    import json
+    from pathlib import Path
+    from app.models.task import TestVisualization
+    from app.services import visualization
+    folder = Path(__file__).parent / "app" / "data" / "viz"
+    for d in SAMPLE_TASKS:
+        if not d.get("viz"):
+            continue
+        task = (await db.execute(select(Task).where(Task.title == d["title"]))).scalars().first()
+        if task is None:
+            continue
+        tc = (await db.execute(select(TestCase).where(TestCase.task_id == task.id, TestCase.is_hidden.is_(False))
+                               .order_by(TestCase.order))).scalars().first()
+        if tc is None or tc.test_code != d["test_cases"][0]["test_code"]:
+            continue
+        frames = json.loads((folder / f"{d['viz']}.json").read_text(encoding="utf-8"))
+        for lang in ("mk", "en"):
+            has = (await db.execute(select(TestVisualization.id).where(TestVisualization.test_case_id == tc.id,
+                                                                       TestVisualization.lang == lang))).first()
+            if not has:
+                db.add(TestVisualization(test_case_id=tc.id, lang=lang, digest=visualization.digest(task, tc), frames=frames[lang]))
+                print(f"Visualization ready: {task.title} ({lang})")
 
 
 async def seed_plan(db):
+    """The built-in 12-week plans (app/data/plans.py): for each subject that has no plan yet — a teacher's plan is never
+    overwritten. A subject without a start date gets its semester's: the Monday of the week of 1 October (odd
+    semesters) or of 15 February (even ones)."""
     from datetime import date, timedelta
-    from sqlalchemy import select
+    from app.data.plans import OLD_PLANS, OLD_TASK_WEEKS, PLANS
     from app.models.task import Subject, SubjectWeek
-    sp = (await db.execute(select(Subject).where(Subject.code == "SP"))).scalar_one_or_none()
-    if sp is None or (await db.execute(select(SubjectWeek.id).where(SubjectWeek.subject_id == sp.id))).first():
-        return
+    for code, langs in SUBJECT_LANGUAGES.items():
+        s = (await db.execute(select(Subject).where(Subject.code == code))).scalar_one_or_none()
+        if s is not None and not s.languages:
+            s.languages = langs
+    # a built-in plan that no teacher changed (still exactly an earlier version) is replaced by the new version, and
+    # the subject's built-in tasks move to their new weeks (unless a teacher moved them)
+    new_week = {d["title"]: d.get("week") for d in SAMPLE_TASKS}
+    for code, versions in OLD_PLANS.items():
+        s = (await db.execute(select(Subject).where(Subject.code == code))).scalar_one_or_none()
+        if s is None:
+            continue
+        rows = (await db.execute(select(SubjectWeek).where(SubjectWeek.subject_id == s.id).order_by(SubjectWeek.week))).scalars().all()
+        if [(w.title, w.topics) for w in rows] not in [list(v) for v in versions]:
+            continue
+        for w, (title, topics) in zip(rows, PLANS[code]):
+            w.title, w.topics = title, topics
+        for task in (await db.execute(select(Task).where(Task.subject_id == s.id))).scalars():
+            if task.title in OLD_TASK_WEEKS and task.week == OLD_TASK_WEEKS[task.title] and new_week.get(task.title):
+                task.week = new_week[task.title]
+        print(f"Plan updated: {code}")
     today = date.today()
-    year = today.year if today.month >= 9 else today.year - 1
-    first = date(year, 10, 1)
-    sp.start_date = first - timedelta(days=first.weekday())   # the Monday of the week of 1 October
-    for i, (title, topics) in enumerate(SP_PLAN, start=1):
-        db.add(SubjectWeek(subject_id=sp.id, week=i, title=title, topics=topics))
+    year = today.year if today.month >= 9 else today.year - 1          # the academic year that is running
+    for code, weeks in PLANS.items():
+        s = (await db.execute(select(Subject).where(Subject.code == code))).scalar_one_or_none()
+        if s is None or (await db.execute(select(SubjectWeek.id).where(SubjectWeek.subject_id == s.id))).first():
+            continue
+        if s.start_date is None:
+            first = date(year, 10, 1) if (s.semester or 1) % 2 == 1 else date(year + 1, 2, 15)
+            s.start_date = first - timedelta(days=first.weekday())
+        for i, (title, topics) in enumerate(weeks, start=1):
+            db.add(SubjectWeek(subject_id=s.id, week=i, title=title, topics=topics))
+        # Only now (the plan is new): put the subject's built-in tasks that have no week into theirs.
+        for task in (await db.execute(select(Task).where(Task.subject_id == s.id, Task.week.is_(None)))).scalars():
+            task.week = WEEK_OF.get(task.title)
 
 
 if __name__ == "__main__":

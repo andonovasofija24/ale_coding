@@ -46,7 +46,7 @@ export default function ProfileBasics({ kind, photo, onPhoto, currentPhoto, year
           <div className="grid grid-cols-4 gap-2">
             {[1, 2, 3, 4].map((n) => (
               <button key={n} type="button" onClick={() => onYear(n)} aria-pressed={year === n}
-                className={`h-11 rounded-lg border-2 font-extrabold transition-colors ${year === n ? 'bg-marker border-ink' : 'border-line-strong hover:border-ink'}`}>
+                className={`h-11 px-1 rounded-lg border-2 text-[13px] font-extrabold whitespace-nowrap transition-colors ${year === n ? 'bg-marker border-ink' : 'border-line-strong hover:border-ink'}`}>
                 {t('reg.yearN', { n })}
               </button>
             ))}

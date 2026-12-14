@@ -7,6 +7,7 @@ from app.database import get_db
 from app.models.user import User, UserProfile
 from app.schemas.user import UserRegister, UserLogin, TokenResponse, UserOut
 from app.core import accounts
+from app.core import passwords
 from app.core.security import hash_password, verify_password, create_access_token
 from app.core.deps import get_current_user
 
@@ -34,6 +35,8 @@ async def register(data: UserRegister, db: AsyncSession = Depends(get_db)):
         raise HTTPException(status_code=403, detail="auth.emailDomain")
     if not data.name.strip():
         raise HTTPException(status_code=422, detail="auth.nameRequired")
+    if passwords.problems(data.password, data.email, data.name):   # every new account gets a strong password
+        raise HTTPException(status_code=422, detail="auth.weakPassword")
     user = User(
         email=data.email,
         password_hash=await run_in_threadpool(hash_password, data.password),

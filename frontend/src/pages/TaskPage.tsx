@@ -27,7 +27,7 @@ import RunConsole, { canRunWithInput } from '../components/RunConsole'
 import { useLanguage } from '../i18n/LanguageContext'
 import {
   ArrowLeft, Play, Check, Lightbulb, FlaskConical, Loader2, RotateCcw, Sparkles, Eye, Route, MessageSquareText, Cloud, CloudUpload, Info,
-  ShieldAlert, Wand2, ListChecks, MonitorPlay, TerminalSquare, FileText,
+  ShieldAlert, Wand2, ListChecks, MonitorPlay, TerminalSquare, FileText, Pencil,
 } from 'lucide-react'
 
 type RightTab = 'steps' | 'chat' | 'tests' | 'preview'
@@ -370,6 +370,11 @@ export default function TaskPage() {
               <span className="marker">{t('steps.step', { n: session.current_step + 1 })}</span>
             </span>
           ) : null}
+          {task.can_edit && !preview && (
+            <Link to={`/admin/tasks/${taskId}/edit`} className="btn-secondary btn-sm" title={t('task.editHint')}>
+              <Pencil size={14} /> <span className="hidden sm:inline">{t('task.edit')}</span>
+            </Link>
+          )}
           <LanguageSwitcher />
           {session && showSession && (
             <button

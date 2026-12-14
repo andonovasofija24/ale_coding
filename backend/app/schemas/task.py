@@ -132,6 +132,7 @@ class TaskOut(BaseModel):
     week: Optional[int] = None
     viz_note: str = ""
     generated: bool = False  # an AI practice task made for this student
+    can_edit: bool = False   # the reader may edit it (the admin, its author, a teacher of its subject)
     created_at: datetime
     test_cases: list[TestCasePublic] = []
     hidden_tests: int = 0  # how many more tests run that the student can't see
@@ -181,16 +182,60 @@ class VizNode(BaseModel):
     label: str
     parent: str = ""
     side: str = "L"
+    value: str = ""    # a recursion tree: what the call returned
+    state: str = ""    # tree: "active" | "done"; graph: "current" | "frontier" | "visited" | "done"; or ""
+    note: str = ""     # graph: a short label (distance, order of visit)
+
+
+class VizEdge(BaseModel):
+    """A graph's edge: label = the weight; state "active" (examined now) | "tree" (chosen) | ""."""
+    model_config = {"populate_by_name": True}
+    from_: str = Field(alias="from")
+    to: str
+    label: str = ""
+    state: str = ""
+
+
+class VizRange(BaseModel):
+    """A marked part of an array (inclusive): tone "done" | "active" | "muted"."""
+    model_config = {"populate_by_name": True}
+    from_: int = Field(alias="from")
+    to: int
+    label: str = ""
+    tone: str = "active"
+
+
+class VizShape(BaseModel):
+    """A drawn shape of a canvas (a GUI form, a game scene, a plot)."""
+    type: str
+    x: float = 0
+    y: float = 0
+    w: float = 0
+    h: float = 0
+    r: float = 0
+    x2: float = 0
+    y2: float = 0
+    label: str = ""
+    tone: str = "main"
+    highlight: bool = False
 
 
 class VizPointer(BaseModel):
     name: str
     index: int
+    axis: str = ""     # matrix: "row" | "col"
+
+
+class VizGroup(BaseModel):
+    """Matrix cells in a lasting state (visited, the current path…), drawn in the tone's colour with a legend."""
+    label: str = ""
+    tone: str = "visited"   # visited | path | blocked | done
+    cells: list[list[int]] = []
 
 
 class VizStructure(BaseModel):
     name: str
-    kind: str  # stack | array | queue | linked | object | value | table | matrix | map | tree
+    kind: str  # stack | array | queue | linked | object | value | table | matrix | map | tree | buckets | graph | canvas
     type: str = ""
     items: list[str] = []
     highlight: list[int] = []
@@ -198,9 +243,23 @@ class VizStructure(BaseModel):
     value: str = ""
     columns: list[str] = []      # table
     rows: list[list[str]] = []   # table, matrix
-    cells: list[list[int]] = []  # matrix: [row, col] that changed / are read
+    cells: list[list[int]] = []  # matrix: [row, col] changed now; buckets: [bucket, position] highlighted
+    ranges: list[VizRange] = []  # array: marked parts (sorted, the window, lo..hi)
+    id: str = ""                 # object: its identity ("#1") when references to it are shared
+    buckets: list[list[str]] = []  # hash table with chaining
+    directed: bool = False       # graph
+    edges: list[VizEdge] = []    # graph
+    width: float = 0             # canvas
+    height: float = 0            # canvas
+    axes: str = ""               # canvas: "screen" (y down) | "math" (y up)
+    shapes: list[VizShape] = []  # canvas
+    read: list[list[int]] = []   # matrix: cells only read now
+    cursor: list[int] | None = None  # matrix: the cell being processed
+    groups: list[VizGroup] = []  # matrix: cells in a lasting state
+    row_labels: list[str] = []   # matrix
+    col_labels: list[str] = []   # matrix
     entries: list[VizEntry] = []  # map
-    nodes: list[VizNode] = []    # tree
+    nodes: list[VizNode] = []    # tree, graph
     marked: list[str] = []       # tree: highlighted node ids
     pointers: list[VizPointer] = []  # array-like: index variables pointing into it
 
@@ -214,6 +273,18 @@ class VizVariable(BaseModel):
 class VizCondition(BaseModel):
     expr: str
     value: bool
+
+
+class VizCall(BaseModel):
+    """One call on the stack: "fact(n=3)", its own locals, and the call it waits for."""
+    call: str
+    locals: list[VizField] = []
+    waiting: str = ""
+
+
+class VizReturned(BaseModel):
+    call: str
+    value: str = ""
 
 
 class VizFrame(BaseModel):
@@ -230,8 +301,14 @@ class VizFrame(BaseModel):
     exception: str = ""
     phase: str = ""                     # the part of the run ("loop: iteration 2 of 5")
     variables: list[VizVariable] = []   # simple locals in scope
-    calls: list[str] = []               # call stack, outermost first
+    calls: list[VizCall] = []           # call stack, outermost first
+    returned: VizReturned | None = None  # the call that just finished, and its value
     condition: VizCondition | None = None
+
+    @field_validator("calls", mode="before")
+    @classmethod
+    def _calls(cls, v):    # stored before calls had locals: plain strings
+        return [{"call": c} if isinstance(c, str) else c for c in (v or [])]
 
 
 class TestVisualizationOut(BaseModel):
