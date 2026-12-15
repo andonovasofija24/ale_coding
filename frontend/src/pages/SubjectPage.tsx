@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useState } from 'react'
+import { Fragment, useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  ArrowLeft, BookOpen, CalendarRange, CheckCircle2, ChevronRight, CircleDot, ExternalLink, FilePlus2, KeyRound, Loader2, Pencil,
+  ArrowLeft, BookOpen, CalendarRange, CheckCircle2, ChevronRight, CircleDot, ExternalLink, FilePlus2, KeyRound, Loader2, Pencil, PenLine,
   Save, Sparkles, Users, Wand2, X,
 } from 'lucide-react'
 import { subjectsApi } from '../services/api'
@@ -187,12 +187,35 @@ function TasksByWeek({ tasks, plan }: { tasks: SubjectTask[]; plan: SubjectPlan 
   )
 }
 
+/** The usual calendar from part 1's first day (as the server's curriculum.default_parts): week 1 starts on that
+ *  Monday (a Wednesday–Sunday start: the next Monday); part 1 ends on the Friday of week 6, part 2 runs from the Monday
+ *  after the колоквиумска недела to the Friday 6 weeks later. */
+function defaultParts(start: string): [string, string, string] {
+  const d = new Date(start + 'T12:00:00')
+  const wd = (d.getDay() + 6) % 7                      // Monday = 0
+  const monday = new Date(d); monday.setDate(d.getDate() + (wd <= 1 ? -wd : 7 - wd))
+  const at = (n: number) => { const x = new Date(monday); x.setDate(monday.getDate() + n); return x.toISOString().slice(0, 10) }
+  return [at(39), at(49), at(88)]
+}
+
 /** The 12 weeks: what is taught when. Everyone sees it; the subject's teachers edit it (and the semester's start). */
 function PlanView({ s }: { s: SubjectDetail }) {
   const { t, tError, formatDate } = useLanguage()
   const qc = useQueryClient()
   const [editing, setEditing] = useState(false)
   const [start, setStart] = useState(s.plan.start_date ?? '')
+  const [p1End, setP1End] = useState(s.plan.part1_end ?? '')
+  const [p2Start, setP2Start] = useState(s.plan.part2_start ?? '')
+  const [p2End, setP2End] = useState(s.plan.part2_end ?? '')
+  // a new start date fills the usual calendar (6 weeks, the колоквиумска недела, 6 weeks) where nothing is set yet
+  const pickStart = (v: string) => {
+    setStart(v)
+    if (!v || (p1End && p2Start && p2End)) return
+    const [a, b, c] = defaultParts(v)
+    if (!p1End) setP1End(a)
+    if (!p2Start) setP2Start(b)
+    if (!p2End) setP2End(c)
+  }
   const [override, setOverride] = useState<number | ''>(s.plan.week_override ?? '')
   const [weeks, setWeeks] = useState(s.plan.weeks.map((w) => ({ week: w.week, title: w.title, topics: w.topics })))
   const [busy, setBusy] = useState(false)
@@ -201,7 +224,8 @@ function PlanView({ s }: { s: SubjectDetail }) {
   const save = async () => {
     setBusy(true); setMsg(null)
     try {
-      await subjectsApi.savePlan(s.id, { start_date: start || null, week_override: override === '' ? null : override, weeks })
+      await subjectsApi.savePlan(s.id, { start_date: start || null, part1_end: p1End || null, part2_start: p2Start || null,
+        part2_end: p2End || null, week_override: override === '' ? null : override, weeks })
       qc.invalidateQueries({ queryKey: ['subject', s.id] })
       qc.invalidateQueries({ queryKey: ['subjects'] })
       setEditing(false); setMsg({ ok: true, text: t('plan.saved') })
@@ -215,7 +239,9 @@ function PlanView({ s }: { s: SubjectDetail }) {
       <div className="card p-4 flex flex-wrap items-center gap-x-4 gap-y-2">
         <p className="text-[13px] text-ink-soft flex-1 min-w-[16rem]">
           {week == null ? t('plan.noDate') : week === 0 ? t('plan.notStarted', { date: formatDate(s.plan.start_date!) })
-            : week > 12 ? t('plan.over') : t(s.plan.week_override ? 'plan.nowOverride' : 'plan.nowFromDate', { n: week })}
+            : week > 12 ? t('plan.over')
+            : s.plan.phase === 'break' ? t('plan.nowBreak', { date: s.plan.part2_start ? formatDate(s.plan.part2_start) : '—' })
+            : t(s.plan.week_override ? 'plan.nowOverride' : 'plan.nowFromDate', { n: week })}
           {' '}{t('plan.tutorHint')}
         </p>
         {s.teaches && !editing && <button className="btn-secondary btn-sm" onClick={() => setEditing(true)}><Pencil size={14} /> {t('plan.edit')}</button>}
@@ -223,12 +249,25 @@ function PlanView({ s }: { s: SubjectDetail }) {
       {msg && <p role="status" className={`mt-2 text-[13px] font-semibold ${msg.ok ? 'text-ok' : 'text-bad'}`}>{msg.text}</p>}
 
       {editing && (
-        <div className="mt-3 card p-4 grid sm:grid-cols-2 gap-3">
-          <label className="block">
-            <span className="field-label">{t('plan.start')}</span>
-            <input type="date" className="input" value={start} onChange={(e) => setStart(e.target.value)} />
-            <span className="field-hint">{t('plan.startHint')}</span>
-          </label>
+        <div className="mt-3 card p-4 grid sm:grid-cols-2 gap-x-4 gap-y-3">
+          {([[1, start, pickStart, p1End, setP1End], [2, p2Start, setP2Start, p2End, setP2End]] as const).map(([n, a, setA, b, setB]) => (
+            <fieldset key={n} className="rounded-lg border-2 border-line p-3">
+              <legend className="px-1 font-bold text-[14px]">{t(n === 1 ? 'plan.part1' : 'plan.part2')}</legend>
+              <div className="grid grid-cols-2 gap-2">
+                <label className="block">
+                  <span className="field-label">{t('plan.partStart')}</span>
+                  <input type="date" className="input" value={a} onChange={(e) => setA(e.target.value)} />
+                </label>
+                <label className="block">
+                  <span className="field-label">{t('plan.partEnd')}</span>
+                  <input type="date" className="input" value={b} min={a || undefined} onChange={(e) => setB(e.target.value)} />
+                </label>
+              </div>
+            </fieldset>
+          ))}
+          <p className="sm:col-span-2 rounded-lg bg-marker-soft border border-marker/40 px-3 py-2 text-[13px] text-ink-soft">
+            <b>{t('plan.midweekTitle')}</b> {t('plan.midweekHint')}
+          </p>
           <label className="block">
             <span className="field-label">{t('plan.override')}</span>
             <select className="input" value={override} onChange={(e) => setOverride(e.target.value === '' ? '' : Number(e.target.value))}>
@@ -245,7 +284,29 @@ function PlanView({ s }: { s: SubjectDetail }) {
         {s.plan.weeks.map((w, i) => {
           const st = w.state
           return (
-            <li key={w.week} className="relative flex gap-4 pb-3">
+            <Fragment key={w.week}>
+            {(w.week === 1 || w.week === 7) && (
+              <li className="relative flex gap-4 pb-2">
+                <span className="w-10 shrink-0" />
+                <p className="text-[12px] font-bold uppercase tracking-wide text-ink-muted">
+                  {t(w.week === 1 ? 'plan.part1' : 'plan.part2')}
+                  {(() => { const [a, b] = w.week === 1 ? [s.plan.start_date, s.plan.part1_end] : [s.plan.part2_start, s.plan.part2_end]
+                    return a && b ? <span className="ml-1.5 font-semibold normal-case tracking-normal">{formatDate(a)} – {formatDate(b)}</span> : null })()}
+                </p>
+              </li>
+            )}
+            {w.week === 7 && (
+              <li className="relative flex gap-4 pb-3 -mt-1">
+                <span className={`relative z-10 shrink-0 w-10 h-10 rounded-full border-[3px] border-dashed inline-flex items-center justify-center ${s.plan.phase === 'break' ? 'bg-marker border-ink' : 'bg-paper border-ink/25 text-ink-muted'}`}>
+                  <PenLine size={15} />
+                </span>
+                <div className={`flex-1 rounded-xl border-2 border-dashed px-4 py-2.5 text-[13px] ${s.plan.phase === 'break' ? 'border-ink bg-marker-soft' : 'border-line text-ink-muted'}`}>
+                  <b>{t('plan.breakWeek')}</b> {t('plan.breakHint')}
+                  {s.plan.phase === 'break' && <span className="ml-2 text-[11px] font-bold rounded-full bg-marker px-2">{t('plan.thisWeek')}</span>}
+                </div>
+              </li>
+            )}
+            <li className="relative flex gap-4 pb-3">
               <span className={`relative z-10 shrink-0 w-10 h-10 rounded-full border-[3px] inline-flex items-center justify-center font-extrabold tabular-nums ${
                 st === 'now' ? 'bg-marker border-ink shadow-stamp-sm' : st === 'done' ? 'bg-ink border-ink text-white' : 'bg-surface border-ink/25 text-ink-soft'}`}>{w.week}</span>
               <div className={`flex-1 min-w-0 rounded-xl border-2 px-4 py-3 ${st === 'now' ? 'border-ink bg-surface' : 'border-line bg-surface/70'}`}>
@@ -274,6 +335,7 @@ function PlanView({ s }: { s: SubjectDetail }) {
                 )}
               </div>
             </li>
+            </Fragment>
           )
         })}
       </ol>

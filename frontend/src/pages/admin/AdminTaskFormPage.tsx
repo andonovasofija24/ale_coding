@@ -10,6 +10,7 @@ import { SubjectSummary, TestCase } from '../../types'
 import { Check, Download, Eye, MonitorPlay, PencilLine, Send, Plus, Trash2, Save, Loader2, EyeOff, Wand2, CheckCircle2, XCircle, Languages, Upload } from 'lucide-react'
 import { useLanguage } from '../../i18n/LanguageContext'
 import AppHeader from '../../components/AppHeader'
+import { WeekHint, useWeekGuess } from '../../components/WeekSuggest'
 import AIStudio, { TaskDraft } from '../../components/AIStudio'
 import TestVisualizer from '../../components/TestVisualizer'
 import { defineAleTheme, editorTheme } from '../../components/editorTheme'
@@ -88,6 +89,8 @@ export default function AdminTaskFormPage() {
   const [search] = useSearchParams()
   const [subjectId, setSubjectId] = useState(search.get('subject') ?? '')
   const [week, setWeek] = useState<number | ''>(search.get('week') ? Number(search.get('week')) : '')
+  // the teacher chose the week themselves (or the task already had one): the suggestion no longer fills it in
+  const [weekPicked, setWeekPicked] = useState(false)
   const { data: subj } = useQuery<{ subjects: SubjectSummary[] }>({ queryKey: ['subjects'], queryFn: subjectsApi.list })
   const admin = user?.role === 'admin'
   // teachers post only to the subjects they teach (the one already set stays listed when editing)
@@ -99,6 +102,9 @@ export default function AdminTaskFormPage() {
     const w = (subj?.subjects ?? []).find((x) => x.id === subjectId)?.week
     if (w && w >= 1 && w <= 12) setWeek(w)
   }, [subjectId, subj]) // eslint-disable-line react-hooks/exhaustive-deps
+  // the week the task's terms point to (no AI): fills in the week field until the teacher picks one
+  const weekGuess = useWeekGuess({ subjectId, title: texts[contentLang].title, description: texts[contentLang].description,
+    solution: modelSolution, language, week, setWeek, picked: weekPicked })
   const [testCases, setTestCases] = useState<TestCaseForm[]>([])
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
@@ -136,6 +142,7 @@ export default function AdminTaskFormPage() {
       setIsPublic(task.is_public ?? true)
       setSubjectId(task.subject_id ?? '')
       setWeek(task.week ?? '')
+      setWeekPicked(task.week != null)
       setVizNote(task.viz_note ?? '')
       setTestCases(
         task.test_cases.map((tc: TestCase) => ({
@@ -540,11 +547,11 @@ export default function AdminTaskFormPage() {
             </div>
             <div>
               <label htmlFor="week" className="field-label">{t('bank.week')}</label>
-              <select id="week" className="input" value={week} onChange={(e) => setWeek(e.target.value === '' ? '' : Number(e.target.value))}>
+              <select id="week" className="input" value={week} onChange={(e) => { setWeek(e.target.value === '' ? '' : Number(e.target.value)); setWeekPicked(true) }}>
                 <option value="">{t('subj.anyWeek')}</option>
                 {Array.from({ length: 12 }, (_, i) => i + 1).map((n) => <option key={n} value={n}>{t('plan.weekN', { n })}</option>)}
               </select>
-              <p className="field-hint">{t('bank.weekHint')}</p>
+              <WeekHint s={weekGuess} week={week} picked={weekPicked} onUse={(w) => { setWeek(w); setWeekPicked(true) }} />
             </div>
           </div>
 

@@ -222,6 +222,10 @@ export const adminApi = {
   revealAIKey: (): Promise<string> => api.post('/admin/ai-settings/reveal').then((r) => r.data.api_key),
   monitoring: (range: string) => api.get('/admin/monitoring', { params: { range } }).then((r) => r.data),
   importCommit: (tasks: object[], subject_id: string | null = null) => api.post('/admin/import/commit', { tasks, subject_id }).then((r) => r.data),
+  /** The plan week each task belongs to, by the terms of its text and solution (no AI; nothing saved). */
+  suggestWeeks: (subjectId: string, tasks: { title: string; description: string; model_solution: string; language: string }[]):
+    Promise<{ suggestions: import('../components/WeekSuggest').WeekSuggestion[] }> =>
+    api.post(`/admin/subjects/${subjectId}/suggest-weeks`, { tasks }).then((r) => r.data),
   deleteTestCase: (taskId: string, tcId: string) =>
     api.delete(`/admin/tasks/${taskId}/test-cases/${tcId}`),
 }

@@ -358,7 +358,12 @@ export interface SubjectSummary extends Subject {
 export interface SubjectTask { id: string; title: string; language: string; created_at: string; status: 'in_progress' | 'completed' | null; current_step: number | null; is_public: boolean; week: number | null }
 /** One week of a subject's plan; state from today's date: done (taught), now, later. */
 export interface PlanWeek { week: number; title: string; topics: string; state: 'done' | 'now' | 'later' | null }
-export interface SubjectPlan { start_date: string | null; week_override: number | null; week: number | null; weeks: PlanWeek[] }
+/** The plan: 12 weeks in two parts, one per колоквиум (1–6: start_date … part1_end; 7–12: part2_start … part2_end). */
+export interface SubjectPlan {
+  start_date: string | null; part1_end: string | null; part2_start: string | null; part2_end: string | null
+  phase: 'before' | 'part1' | 'break' | 'part2' | 'after' | null
+  week_override: number | null; week: number | null; weeks: PlanWeek[]
+}
 export interface SubjectTeacherInfo { user_id: string; name: string; title: string; avatar_version: number | null; avatar_url: string | null }
 export interface SubjectDetail extends Subject {
   tasks: SubjectTask[]; generated: SubjectTask[]; can_practice: boolean; staff?: boolean; teaches: boolean

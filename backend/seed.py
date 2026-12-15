@@ -1340,6 +1340,8 @@ async def seed_plan(db):
         if s.start_date is None:
             first = date(year, 10, 1) if (s.semester or 1) % 2 == 1 else date(year + 1, 2, 15)
             s.start_date = first - timedelta(days=first.weekday())
+            from app.services.curriculum import default_parts
+            s.part1_end, s.part2_start, s.part2_end = default_parts(s.start_date)
         for i, (title, topics) in enumerate(weeks, start=1):
             db.add(SubjectWeek(subject_id=s.id, week=i, title=title, topics=topics))
         # Only now (the plan is new): put the subject's built-in tasks that have no week into theirs.

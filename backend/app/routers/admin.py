@@ -6,9 +6,10 @@ from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFil
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, delete, func
 from sqlalchemy.orm import selectinload
+from pydantic import BaseModel, Field
 
 from app.database import get_db
-from app.models.task import Subject, Task, TestCase
+from app.models.task import Subject, SubjectWeek, Task, TestCase
 from app.models.session import Session, SessionStep, StepAttempt
 from app.models.user import User
 from app.schemas.task import (
@@ -17,7 +18,7 @@ from app.schemas.task import (
     RunPreviewIn, RunPreviewOut, RunPreviewResult, SuggestTestsIn, TaskDraftIn, TranslateIn, VisualizeTestIn,
 )
 from app.core.language import Lang
-from app.services import agent_service, code_runner_client, content, curriculum, diagrams, limits, practice, visualization, viz_html
+from app.services import agent_service, code_runner_client, content, curriculum, diagrams, limits, practice, visualization, viz_html, week_guess
 from app.services.coderunner_import import parse_moodle_xml, CoderunnerImportError, MAX_BYTES
 from app.core import access
 from app.core.access import get_current_staff
@@ -179,6 +180,38 @@ async def translate(body: TranslateIn, _: User = Depends(get_current_staff)):
         raise
     except Exception as e:
         raise HTTPException(status_code=502, detail="Could not translate") from e
+
+
+class WeekTaskIn(BaseModel):
+    title: str = Field("", max_length=300)
+    description: str = Field("", max_length=50_000)
+    model_solution: str = Field("", max_length=100_000)
+    language: str = Field("", max_length=30)
+
+
+class SuggestWeeksIn(BaseModel):
+    tasks: list[WeekTaskIn] = Field(min_length=1, max_length=200)
+
+
+@router.post("/subjects/{subject_id}/suggest-weeks")
+async def suggest_weeks(subject_id: uuid.UUID, body: SuggestWeeksIn, db: AsyncSession = Depends(get_db),
+                        _: User = Depends(get_current_staff)):
+    """The week of the subject's plan each task belongs to: the last week among those where the terms of its text and
+    of its model solution are taught (week_guess, no AI, no key). It fills in the week field; the teacher changes it.
+    Nothing is saved here."""
+    s = await db.get(Subject, subject_id)
+    if s is None:
+        raise HTTPException(status_code=404, detail="Subject not found")
+    weeks = (await db.execute(select(SubjectWeek).where(SubjectWeek.subject_id == s.id))).scalars().all()
+    plan = [(w.week, w.title or "", w.topics or "") for w in weeks if (w.title or w.topics or "").strip()]
+    if not plan:
+        raise HTTPException(status_code=422, detail="weekGuess.noPlan")
+    titles = {w.week: (w.title or "").strip() for w in weeks}
+    out = []
+    for t in body.tasks:
+        g = week_guess.guess(plan, t.title, t.description, t.model_solution, t.language)
+        out.append({"week": g["week"], "title": titles.get(g["week"], "") if g["week"] else "", "terms": g["terms"]})
+    return {"suggestions": out}
 
 
 @router.post("/tasks/ai-draft")
@@ -534,6 +567,7 @@ async def import_commit(
             language=data.language,
             created_by=current_user.id,
             subject_id=subject_id,
+            week=data.week if subject_id else None,   # the week the importer chose (or accepted from the AI)
         )
         db.add(task)
         await db.flush()

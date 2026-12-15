@@ -87,8 +87,12 @@ class Subject(Base):
     color: Mapped[str] = mapped_column(String(9), default="#2747C9")
     description: Mapped[str] = mapped_column(Text, default="")
     position: Mapped[int] = mapped_column(Integer, default=0)
-    # The semester's first day: with it, the week of the plan is known from the date (week 1 = the first 7 days).
+    # The semester in two parts, one per колоквиум: weeks 1–6 from start_date to part1_end, then the колоквиумска
+    # недела (not a week of the plan), then weeks 7–12 from part2_start to part2_end (curriculum.week_of).
     start_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    part1_end: Mapped[date | None] = mapped_column(Date, nullable=True)
+    part2_start: Mapped[date | None] = mapped_column(Date, nullable=True)
+    part2_end: Mapped[date | None] = mapped_column(Date, nullable=True)
     # The teachers' "we are at week N" when the class is ahead of / behind the calendar; None = from the date.
     week_override: Mapped[int | None] = mapped_column(Integer, nullable=True)
 

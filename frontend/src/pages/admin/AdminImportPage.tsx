@@ -1,4 +1,4 @@
-import { useRef, useState, DragEvent } from 'react'
+import { ReactNode, useEffect, useRef, useState, DragEvent } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Upload, FileCode2, Loader2, ChevronDown, AlertTriangle, EyeOff, Eye, Download, RotateCcw } from 'lucide-react'
@@ -9,6 +9,7 @@ import SubjectIcon from '../../components/SubjectIcon'
 import AppHeader from '../../components/AppHeader'
 import Markdown from '../../components/Markdown'
 import LangChip from '../../components/LangChip'
+import { WeekPick, WeekSuggestion } from '../../components/WeekSuggest'
 
 export default function AdminImportPage() {
   const { t, tError } = useLanguage()
@@ -27,6 +28,28 @@ export default function AdminImportPage() {
   const { data: subj } = useQuery<{ subjects: SubjectSummary[] }>({ queryKey: ['subjects'], queryFn: subjectsApi.list })
   const subjects = subj?.subjects ?? []
   const [subjectId, setSubjectId] = useState('')   // where the imported tasks go (required)
+  // the week of the subject's plan each task goes to: the AI suggests, the importer accepts or picks
+  const [weeks, setWeeks] = useState<Record<number, number | ''>>({})
+  const [sugg, setSugg] = useState<Record<number, WeekSuggestion>>({})
+  const [suggBusy, setSuggBusy] = useState(false)
+  const [suggError, setSuggError] = useState('')
+  useEffect(() => {
+    setSugg({}); setSuggError('')
+    if (!preview || !subjectId || !preview.questions.length) return
+    let live = true
+    setSuggBusy(true)
+    adminApi.suggestWeeks(subjectId, preview.questions.map((q) => ({ title: q.title, description: q.description,
+      model_solution: q.model_solution, language: q.language })))
+      .then((r) => {
+        if (!live) return
+        setSugg(Object.fromEntries(preview.questions.map((q, i) => [q.index, r.suggestions[i]])))
+        // the suggested week is filled in at once; the select changes it
+        setWeeks(Object.fromEntries(preview.questions.map((q, i) => [q.index, r.suggestions[i]?.week ?? ''])))
+      })
+      .catch((e) => { if (live) setSuggError(tError(e.response?.data?.detail, 'weekGuess.failed')) })
+      .finally(() => { if (live) setSuggBusy(false) })
+    return () => { live = false }
+  }, [preview, subjectId]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleFile = async (file: File | undefined) => {
     if (!file) return
@@ -40,6 +63,7 @@ export default function AdminImportPage() {
       // Pre-select everything except tasks that already exist with the same title.
       setSelected(new Set(p.questions.filter((q) => !q.duplicate).map((q) => q.index)))
       setOpen(new Set())
+      setWeeks({})
       setSubjectId(p.suggested_subject_id ?? '')
     } catch (err: any) {
       setError(tError(err.response?.data?.detail, 'import.readFailed'))
@@ -65,8 +89,8 @@ export default function AdminImportPage() {
     if (!preview) return
     const tasks = preview.questions
       .filter((q) => selected.has(q.index))
-      .map(({ title, description, starter_code, model_solution, language, test_cases }) => ({
-        title, description, starter_code, model_solution, language, test_cases,
+      .map(({ index, title, description, starter_code, model_solution, language, test_cases }) => ({
+        title, description, starter_code, model_solution, language, test_cases, week: weeks[index] || null,
       }))
     setImporting(true)
     setError('')
@@ -187,6 +211,13 @@ export default function AdminImportPage() {
                     onChange={() => setSelected(allSelected ? new Set() : new Set(preview.questions.map((q) => q.index)))}
                   />
                   {t('import.selectAll')}
+                  {subjectId && (
+                    <span className="ml-auto flex items-center gap-2 font-normal text-[13px]">
+                      {suggBusy ? <><Loader2 size={14} className="animate-spin" /> {t('weekGuess.importBusy')}</>
+                        : suggError ? <span className="text-bad">{suggError}</span>
+                        : Object.keys(sugg).length > 0 && <span className="text-ink-muted">{t('weekGuess.importAuto')}</span>}
+                    </span>
+                  )}
                 </label>
                 <ul className="divide-y divide-line-soft">
                   {preview.questions.map((q) => (
@@ -197,6 +228,10 @@ export default function AdminImportPage() {
                       expanded={open.has(q.index)}
                       onCheck={() => setSelected((s) => toggle(s, q.index))}
                       onExpand={() => setOpen((s) => toggle(s, q.index))}
+                      week={subjectId ? (
+                        <WeekPick value={weeks[q.index] ?? ''} onChange={(w) => setWeeks((x) => ({ ...x, [q.index]: w }))}
+                          suggestion={sugg[q.index]} label={`${t('bank.week')}: ${q.title}`} />
+                      ) : null}
                     />
                   ))}
                 </ul>
@@ -238,8 +273,8 @@ export default function AdminImportPage() {
   )
 }
 
-function QuestionRow({ q, checked, expanded, onCheck, onExpand }: {
-  q: ImportQuestion; checked: boolean; expanded: boolean; onCheck: () => void; onExpand: () => void
+function QuestionRow({ q, checked, expanded, onCheck, onExpand, week }: {
+  q: ImportQuestion; checked: boolean; expanded: boolean; onCheck: () => void; onExpand: () => void; week?: ReactNode
 }) {
   const { t } = useLanguage()
   const visible = q.test_cases.filter((tc) => !tc.is_hidden).length
@@ -278,6 +313,7 @@ function QuestionRow({ q, checked, expanded, onCheck, onExpand }: {
           )}
         </button>
       </div>
+      {week && <div className="px-4 pb-3 pl-11 -mt-1.5">{week}</div>}
 
       {expanded && (
         <div className="px-4 pb-5 pl-11 space-y-4">

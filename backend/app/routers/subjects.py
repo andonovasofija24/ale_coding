@@ -99,8 +99,10 @@ def _task_item(t: Task, lang, progress: dict) -> dict:
 async def _plan(db: AsyncSession, s: Subject) -> dict:
     weeks = {w.week: w for w in (await db.execute(select(SubjectWeek).where(SubjectWeek.subject_id == s.id))).scalars()}
     now = curriculum.week_of(s)
-    return {"start_date": s.start_date.isoformat() if s.start_date else None, "week_override": s.week_override,
-            "week": now, "weeks": [{"week": n, "title": weeks[n].title if n in weeks else "",
+    iso = lambda d: d.isoformat() if d else None  # noqa: E731
+    return {"start_date": iso(s.start_date), "part1_end": iso(s.part1_end), "part2_start": iso(s.part2_start),
+            "part2_end": iso(s.part2_end), "phase": None if s.week_override else curriculum.phase_of(s),
+            "week_override": s.week_override, "week": now, "weeks": [{"week": n, "title": weeks[n].title if n in weeks else "",
                                     "topics": weeks[n].topics if n in weeks else "",
                                     "state": None if now is None else "done" if n < now else "now" if n == now else "later"}
                                    for n in range(1, curriculum.WEEKS + 1)]}
@@ -184,7 +186,10 @@ class WeekIn(BaseModel):
 
 
 class PlanIn(BaseModel):
-    start_date: Optional[date] = None
+    start_date: Optional[date] = None      # part 1 (weeks 1–6): first and last day
+    part1_end: Optional[date] = None
+    part2_start: Optional[date] = None     # part 2 (weeks 7–12), after the колоквиумска недела
+    part2_end: Optional[date] = None
     week_override: Optional[int] = Field(None, ge=0, le=curriculum.WEEKS + 1)
     weeks: list[WeekIn] = Field(default_factory=list, max_length=curriculum.WEEKS)
 
@@ -194,7 +199,14 @@ async def save_plan(subject_id: uuid.UUID, body: PlanIn, db: AsyncSession = Depe
                     user: User = Depends(get_current_user)):
     s = await _subject(db, subject_id)
     await access.require_teaches(db, user, s.id)
-    s.start_date, s.week_override = body.start_date, body.week_override or None
+    days = [body.start_date, body.part1_end, body.part2_start, body.part2_end]
+    given = [d for d in days if d is not None]
+    if given and body.start_date is None:
+        raise HTTPException(status_code=422, detail="plan.startMissing")
+    if any(a >= b for a, b in zip(given, given[1:])):
+        raise HTTPException(status_code=422, detail="plan.datesOrder")
+    s.start_date, s.part1_end, s.part2_start, s.part2_end = days
+    s.week_override = body.week_override or None
     have = {w.week: w for w in (await db.execute(select(SubjectWeek).where(SubjectWeek.subject_id == s.id))).scalars()}
     for w in body.weeks:
         row = have.get(w.week)
