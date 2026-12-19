@@ -668,17 +668,23 @@ async def import_coderunner_preview(
         earlier.append((q.index, ti, te))
         out.append(ImportQuestionPreview(**d))
     return ImportPreviewOut(questions=out, skipped=[ImportSkipped(**asdict(s)) for s in skipped],
-                            suggested_subject_id=await _suggested_subject(db, [q.language for q in questions]))
+                            suggested_subject_id=await _suggested_subject(db, user, [q.language for q in questions]))
 
 
-async def _suggested_subject(db: AsyncSession, languages: list[str]):
-    """The usual subject of the most common language (C → СП, C++ → ООП, …): only a suggestion, the admin chooses."""
+async def _suggested_subject(db: AsyncSession, user: User, languages: list[str]):
+    """The usual subject of the most common language (C → СП, C++ → ООП, …): only a suggestion, the importer chooses.
+    A teacher imports only into the subjects they teach: the suggestion is one of those (their only one, if the
+    language's usual subject is not theirs)."""
     from collections import Counter
     from app.data.subjects import DEFAULT_FOR
-    if not languages:
-        return None
-    code = DEFAULT_FOR.get(Counter(languages).most_common(1)[0][0])
-    return (await db.execute(select(Subject.id).where(Subject.code == code))).scalar_one_or_none() if code else None
+    code = DEFAULT_FOR.get(Counter(languages).most_common(1)[0][0]) if languages else None
+    sid = (await db.execute(select(Subject.id).where(Subject.code == code))).scalar_one_or_none() if code else None
+    if access.is_admin(user):
+        return sid
+    mine = await access.my_subject_ids(db, user)
+    if sid in mine:
+        return sid
+    return next(iter(mine)) if len(mine) == 1 else None
 
 
 @router.post("/import/commit", response_model=ImportCommitOut, status_code=201)
@@ -693,6 +699,7 @@ async def import_commit(
         raise HTTPException(status_code=400, detail="Too many tasks in one import")
 
     subject_id = await _subject(db, body.subject_id)
+    await access.require_teaches(db, current_user, subject_id)   # a teacher: only into a subject they teach
     # no duplicates: neither of a task in the bank (unless the importer chose to replace it) nor within the import
     in_bank = await duplicates.bank(db)
     seen: list[tuple[set[str], set[str]]] = []

@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Upload, FileCode2, Loader2, ChevronDown, AlertTriangle, EyeOff, Eye, Download, RotateCcw } from 'lucide-react'
 import { adminApi, subjectsApi } from '../../services/api'
+import { useAuth } from '../../contexts/AuthContext'
 import { useLanguage } from '../../i18n/LanguageContext'
 import { ImportPreview, ImportQuestion, SubjectSummary } from '../../types'
 import SubjectIcon from '../../components/SubjectIcon'
@@ -29,7 +30,9 @@ export default function AdminImportPage() {
   // per question: the tasks in the bank it duplicates that the importer chose to delete and replace with it
   const [replace, setReplace] = useState<Record<number, Set<string>>>({})
   const { data: subj } = useQuery<{ subjects: SubjectSummary[] }>({ queryKey: ['subjects'], queryFn: subjectsApi.list })
-  const subjects = subj?.subjects ?? []
+  const { user } = useAuth()
+  // a teacher imports only into the subjects they teach (chosen at sign-up or in the profile); the admin: any
+  const subjects = (subj?.subjects ?? []).filter((s) => user?.role === 'admin' || s.teaches)
   const [subjectId, setSubjectId] = useState('')   // where the imported tasks go (required)
   // the week of the subject's plan each task goes to: the AI suggests, the importer accepts or picks
   const [weeks, setWeeks] = useState<Record<number, number | ''>>({})
@@ -220,12 +223,18 @@ export default function AdminImportPage() {
                 {(() => { const s = subjects.find((x) => x.id === subjectId); return s ? <SubjectIcon icon={s.icon} color={s.color} size={36} /> : null })()}
                 <div className="flex-1 min-w-[14rem]">
                   <label htmlFor="imp-subj" className="font-bold block">{t('import.subject')}</label>
-                  <p className="text-[13px] text-ink-muted">{preview.suggested_subject_id && subjectId === preview.suggested_subject_id ? t('import.subjectSuggested') : t('import.subjectHint')}</p>
+                  <p className="text-[13px] text-ink-muted">{preview.suggested_subject_id && subjectId === preview.suggested_subject_id ? t('import.subjectSuggested') : user?.role === 'admin' ? t('import.subjectHint') : t('import.subjectHintMine')}</p>
                 </div>
-                <select id="imp-subj" className="input w-full sm:w-80" value={subjectId} onChange={(e) => setSubjectId(e.target.value)} required>
-                  <option value="">{t('import.subjectChoose')}</option>
-                  {subjects.map((s) => <option key={s.id} value={s.id}>{s.code} — {s.name}{s.semester ? ` · ${t('subj.semShort', { n: s.semester })}` : ''}</option>)}
-                </select>
+                {subj && subjects.length === 0 ? (
+                  <p className="w-full text-[13.5px] font-semibold text-bad">
+                    {t('import.noSubjects')} <Link to="/profile" className="underline">{t('import.noSubjectsLink')}</Link>
+                  </p>
+                ) : (
+                  <select id="imp-subj" className="input w-full sm:w-80" value={subjectId} onChange={(e) => setSubjectId(e.target.value)} required>
+                    <option value="">{t('import.subjectChoose')}</option>
+                    {subjects.map((s) => <option key={s.id} value={s.id}>{s.code} — {s.name}{s.semester ? ` · ${t('subj.semShort', { n: s.semester })}` : ''}</option>)}
+                  </select>
+                )}
               </div>
             )}
 

@@ -1,72 +1,140 @@
 # ALE — Adaptive Learning Environment
 
+**English** | [Македонски](README.mk.md)
+
 An AI-guided practice platform for FINKI's programming subjects: tasks with automatic tests, an AI tutor that guides
-step by step and follows each subject's weekly plan, and visualisations of how the code runs.
+step by step and follows each subject's weekly plan, visualisations of how the code runs, and FocusLab sessions for
+practising in class. Open to FINKI and, after verification, to other faculties, academies and self-learners.
 
 ## Services
 
 | Service | Port | Description |
 |---|---|---|
-| Frontend | 3000 | React student + admin UI |
-| Backend | 8000 | FastAPI REST API |
-| Code Runner | 8001 (internal) | sandbox execution (C, C++, Java, Python, SQL, web, DevOps…) |
-| PostgreSQL | 5432 | Database |
+| `frontend` | 3000 | React UI (students, teachers, admin), served by Nginx; `/api` is proxied to the backend |
+| `backend` | 8000 | FastAPI REST API; runs the migrations and the seed at start-up |
+| `code-runner` | internal | sandboxed execution (C, C++, Java, C#, Kotlin, Python, JS/TS, SQL, web, DevOps…), no internet |
+| `db` | 5432 | PostgreSQL (the platform's data) |
+| `sql-sandbox` | internal | a separate PostgreSQL for students' SQL tasks |
+| `tunnel` | — | Cloudflare quick tunnel: a public `https://….trycloudflare.com` address (profile `public` only) |
 
-## Quick Start
+## Quick start
 
 ```bash
 cp .env.example .env
-# Fill in OPENAI_API_KEY in .env
+# fill in OPENAI_API_KEY (and, for e-mail, the SMTP_* lines below)
 
+docker compose --profile public up --build   # with a public address and e-mail links that work on any device
+# or, only on this computer:
 docker compose up --build
 ```
 
-Then open http://localhost:3000
+Then open http://localhost:3000 (with the `public` profile also the `https://….trycloudflare.com` address that the
+`tunnel` service prints in its log: `docker compose logs tunnel`). The tunnel's address changes on every start.
 
-Default admin: `admin@example.com` / `adminpassword` (set via env vars).
+Default admin: `admin@example.com` / `adminpassword` (`FIRST_ADMIN_EMAIL`, `FIRST_ADMIN_PASSWORD` in `.env`).
+
+Never commit `.env` (it holds the keys) or database backups (`*.sql`).
+
+### E-mail (optional)
+
+With SMTP set, ALE sends from its own account: the link that confirms the e-mail at sign-up, a link for a forgotten
+password, and the admin's decision on a verification. In `.env` (Gmail needs 2-Step Verification and an **App
+password**, 16 characters, not the account's password):
+
+```
+SMTP_HOST=smtp.gmail.com
+SMTP_PORT=587
+SMTP_SECURITY=starttls
+SMTP_USER=alecodingadmin@gmail.com
+SMTP_PASSWORD=<app password>
+MAIL_FROM=alecodingadmin@gmail.com
+MAIL_FROM_NAME=ALE Admin
+```
+
+The links lead to `FRONTEND_URL` when it is a real address; on a laptop the backend takes the tunnel's address by
+itself (`TUNNEL_METRICS_URL`, set in `docker-compose.yml`), so start with `--profile public`. Links are single-use
+(only a hash is kept): confirming the e-mail is valid 48 h, a new password 30 min. Mail from a new Gmail account to a
+temporary address often lands in **Spam**: mark it *Not spam*; there the button may not work, the link under it does.
+Without `SMTP_HOST` no e-mail is sent: accounts are confirmed at once and a forgotten password is reset with the
+secret word only.
 
 ## Architecture
 
 ```
-frontend (React + Monaco)
-    ↕ REST
-backend (FastAPI)
-    ├── /auth         — JWT auth (register/login)
-    ├── /tasks        — task listing (student)
-    ├── /sessions     — learning sessions + AI agent
-    └── /admin        — task & test case management
-         ↕ HTTP (internal)
-code-runner (g++ sandbox)
-         ↕ PostgreSQL
+browser ──► frontend (React + Monaco, Nginx) ──/api──► backend (FastAPI)
+  ▲                                                     ├── /auth        sign-up, sign-in, e-mail links, secret word
+  │ https://….trycloudflare.com                          ├── /subjects    subjects, 12-week plans, AI practice
+tunnel (Cloudflare, profile public)                     ├── /tasks, /sessions   solving with the AI tutor
+                                                        ├── /focus       FocusLab sessions in class
+                                                        ├── /admin       task bank, AI studio, Moodle import, users, logs
+                                                        ├── /verifications   documents for non-faculty accounts
+                                                        │
+                                                        ├──HTTP──► code-runner ──► sql-sandbox
+                                                        ├──SQL───► db (PostgreSQL)
+                                                        ├──HTTPS─► AI provider (OpenAI / Anthropic / …)
+                                                        └──SMTP──► Gmail (ALE Admin)
 ```
 
-## AI Agent (Amazon Strands SDK)
+## AI agent (Strands Agents SDK)
 
-The agent uses **GPT-4o** via OpenAI and has three capabilities:
+The tutor uses **GPT-4o** by default (the admin can pick another provider / model) and:
 
-1. **Plan generation** — on session start, analyzes task requirements + model solution → produces ordered steps (correctness-first, optimization-last)
-2. **Step evaluation** — on "Check Step", evaluates student code against current step criteria → pass/fail + feedback
-3. **Hints** — targeted guidance without revealing the answer
+1. **Plan** — on starting a task, splits it into ordered steps (correctness first, optimisation last);
+2. **Step check** — on *Check step*, judges the student's code against the step's criterion: pass / fail + feedback;
+3. **Hints and explanations** — guidance without revealing the answer;
+4. **Visualisations** — the run of an example test, frame by frame (the prompt: `backend/app/services/viz_prompt.py`).
 
 ## Accounts
 
-Signing up asks for the basics: **name, profile picture**, and the **year of study** (students) or the **title**
-(teachers). The e-mail decides the account: `…@students.finki.ukim.mk` is a student, `…@finki.ukim.mk` a teacher;
-other e-mails cannot sign up (`STUDENT_EMAIL_DOMAINS` / `TEACHER_EMAIL_DOMAINS`). An account without the basics (e.g.
-made with Microsoft sign-in) is asked for them first (*/welcome*).
+Sign-up has three steps: **where you come from** (FINKI, another faculty or academy, or learning on your own), the
+**role** (professor, assistant, lab assistant or student at FINKI; student elsewhere; academy attendee) with how such
+an account is verified, and the **form**: name, picture, year of study or title, a **secret word** for a forgotten
+password, and the **subjects** — teachers choose the subjects they teach, everyone else the subjects they take or want
+to practise (at least one).
 
-**Strong passwords.** Students and teachers need a strong password — when signing up and when changing it: at least
-12 characters with lower- and upper-case letters, a digit and a symbol, without their name or e-mail, and not a
-well-known password with a few characters added (`Password123!`, `Finki2026!`). The form ticks the rules while typing
-and can generate one (to keep in a password manager). The server checks the same rules (`app/core/passwords.py`).
-The admin's password comes from `.env` (`ADMIN_PASSWORD`) and isn't checked. The tour starts by itself only after signing up;
-after any other sign-in ALE offers it, and it is always under *Guide*.
+- **Verification.** A faculty e-mail (`@students.finki.ukim.mk`, `@finki.ukim.mk` — `STUDENT_EMAIL_DOMAINS`,
+  `TEACHER_EMAIL_DOMAINS`) is a FINKI account at once (staff get teacher rights). With Gmail / Yahoo, FINKI
+  membership is proven with a picture of the index (staff: a document), checked by AI and decided by the admin; the
+  ЕМБГ is checked but never stored. Self-learners only pass Cloudflare Turnstile. Until verified, an account works as
+  a plain student account.
+- **E-mail confirmation.** With e-mail on, a new account first confirms its address with the link it gets
+  (*/confirm*); until then only signing in, the profile and confirming work.
+- **Forgotten password** — two ways: a link by e-mail, or the secret word (stored as a bcrypt hash; case and spaces
+  don't matter; 5 wrong tries in 15 min lock it). Either way, all other sessions are signed out.
+- **Strong passwords** for everyone but the admin: at least 12 characters with lower- and upper-case letters, a digit
+  and a symbol, without the name or e-mail, not a well-known password with a few characters added
+  (`app/core/passwords.py`). Passwords are normalised before hashing (smart dashes / quotes from phones → plain ASCII,
+  outer spaces removed), so a password typed on a phone works on a laptop.
+- **Microsoft sign-in** (OpenID Connect + PKCE) for faculty accounts when `MS_CLIENT_ID` is set.
 
 | Who | What they do |
 |---|---|
-| **Admin** | Adds subjects to the catalogue; AI provider and key, users, logs, monitoring. |
-| **Teacher** | Chooses the subjects they teach (home page or profile). For those subjects: posts tasks, keeps the 12-week plan, sees what students practise there with AI. Can practise any subject. |
-| **Student** | Practises **every subject** on the same level: the teachers' tasks, their own AI tasks, the tutor, hints, other solutions, visualisations. |
+| **Admin** | Adds subjects to the catalogue; AI provider and key, users, verifications, logs, monitoring. |
+| **Teacher** | For the subjects they teach: posts tasks (by hand, with the AI studio, or imported from Moodle), keeps the 12-week plan, runs FocusLab sessions, sees what students practise with AI. |
+| **Student** | Practises every subject: the teachers' tasks, their own AI tasks, the tutor, hints, other solutions, visualisations; joins FocusLab sessions. |
+
+## FocusLab (in class)
+
+A teacher opens a **session** in a subject during class: a name, a note, and tasks from the bank. Students who chose
+the subject see it on the home page and join with one button. Students working together on one computer submit
+once, with their teammates' e-mails (up to 5, each checked at once: an account, a student, the subject — a verified
+FINKI student who hasn't chosen it gets it added); every teammate gets the same solution and points, in one
+transaction. The teacher follows a student × task table (refreshed every 10 s). When the session ends, its tasks stay
+in the subject, marked with its name, for practice. A deleted session disappears everywhere at once.
+
+## Importing from Moodle (CodeRunner)
+
+*Task bank → Import* reads a Moodle XML export of CodeRunner questions: a preview first (nothing saved), duplicates
+of tasks already in the bank marked, then the chosen questions go to one subject and the week the AI suggests. A
+teacher sees and may import only into **the subjects they teach**; the admin into any.
+
+## Editor and keyboard
+
+The Monaco editor **indents automatically for each language** (`frontend/src/lib/autoIndent.ts`): braces in C-like
+languages and Dart, `:` and `return` / `pass` in Python, and rules for YAML, Bash, Dockerfile, HTML / CSS,
+Terraform, SQL, Lisp, Prolog and assembler. **↑ / ↓** scroll whatever is under the pointer or open
+(`lib/keys.ts`), **← / →** move through the tour and the AI studio's steps, and dialogs close with **Esc**, the
+× or a click on the backdrop.
 
 ## AI allowance
 
@@ -160,10 +228,15 @@ Removed in the simplification (December 2026) to keep ALE a plain practice platf
   submission queue), points, attendance, comments and review of submissions.
 - **Grading**: grading rules (weights and thresholds), the **estimated grade** and final grades, the grading tutor
   (AI suggestion of points and comments), plagiarism (similarity) checks.
-- **courses.finki (Moodle) integration** via LTI 1.3: sign-in from Moodle, roles, grades sent back to the gradebook.
+- **courses.finki (Moodle) integration** via LTI 1.3: sign-in from Moodle, roles, grades sent back to the gradebook
+  (today Moodle is only a source of tasks, through the import).
+- **Own domain and server** (e.g. Kubernetes): a permanent address instead of the quick tunnel, and e-mail from the
+  domain (SPF, DKIM) that doesn't land in Spam.
+- **Lower AI costs**: a local open-weights model for the tutor, caching, a cheaper model for simple requests.
 - **Electives and study plans**: students placing electives in their semesters, with requests approved by the admin.
 - **Per-subject permissions** for teachers (like Moodle's capabilities: professor / assistant / лаборант).
-- **Materials and e-mail**: course materials, announcements and deadline reminders by e-mail (SMTP / Microsoft 365).
+- **Materials and notifications**: course materials, announcements, deadline reminders and FocusLab start notices by
+  e-mail or push (e-mail itself is in place: sign-up confirmation and password reset).
 - **Profile extras**: consultation hours, office, website; index number and study programme.
 - **Other kinds of tasks**, handed in and graded by teachers: documents (PDF, Word, a picture of a diagram), projects
   (several files in a zip, read in the browser) and work done on site or elsewhere — with grading criteria (rubric)
