@@ -1,7 +1,7 @@
 import {
   BookOpen, Boxes, Braces, Brain, Cpu, Database, DraftingCompass, GitFork, Globe, Infinity as InfinityIcon, Layers,
   MousePointerClick, Palette, Rocket, Server, Shapes, Smartphone, Terminal, Unlock,
-  Sigma, Network, Shield, Bot, Briefcase, GraduationCap, GitBranch, Cloud, Container,
+  Sigma, Network, Shield, Bot, Briefcase, GraduationCap, GitBranch, Cloud, Container, TabletSmartphone,
 } from 'lucide-react'
 
 const ICONS: Record<string, typeof BookOpen> = {
@@ -9,7 +9,7 @@ const ICONS: Record<string, typeof BookOpen> = {
   brain: Brain, database: Database, globe: Globe, rocket: Rocket, infinity: InfinityIcon, layers: Layers, palette: Palette,
   'mouse-pointer-click': MousePointerClick, server: Server, unlock: Unlock, smartphone: Smartphone, 'book-open': BookOpen, shapes: Shapes,
   sigma: Sigma, network: Network, shield: Shield, bot: Bot, briefcase: Briefcase, 'graduation-cap': GraduationCap,
-  'git-branch': GitBranch, cloud: Cloud, container: Container,
+  'git-branch': GitBranch, cloud: Cloud, container: Container, 'tablet-smartphone': TabletSmartphone,
 }
 export const SUBJECT_ICONS = Object.keys(ICONS)
 

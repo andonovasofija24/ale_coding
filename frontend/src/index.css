@@ -87,6 +87,16 @@
   --marker-soft: 255 231 231; /* #FFE7E7 */
   --marker-deep: 153 0 0;    /* #990000 */
 }
+.lang-dart {
+  --marker: 59 196 222;       /* #3BC4DE */
+  --marker-soft: 226 247 251; /* #E2F7FB */
+  --marker-deep: 0 102 122;   /* #00667A */
+}
+.lang-flutter {
+  --marker: 84 166 245;       /* #54A6F5 */
+  --marker-soft: 228 241 254; /* #E4F1FE */
+  --marker-deep: 2 86 155;    /* #02569B */
+}
 .lang-prolog {
   --marker: 192 235 117;       /* #C0EB75 */
   --marker-soft: 242 251 227; /* #F2FBE3 */

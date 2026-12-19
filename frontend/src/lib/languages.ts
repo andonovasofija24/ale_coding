@@ -7,7 +7,7 @@ import type { DiagramKind } from './diagram'
 
 export type ProgLang =
   | 'cpp' | 'c' | 'java' | 'python' | 'javascript' | 'sql'
-  | 'postgresql' | 'typescript' | 'php' | 'bash' | 'csharp' | 'kotlin' | 'prolog' | 'lisp' | 'asm' | 'web' | 'uml' | 'er'
+  | 'postgresql' | 'typescript' | 'php' | 'bash' | 'csharp' | 'kotlin' | 'dart' | 'flutter' | 'prolog' | 'lisp' | 'asm' | 'web' | 'uml' | 'er'
   | 'usecase' | 'state' | 'activity' | 'component' | 'package' | 'deployment' | 'relational' | 'sequence'
   | 'git' | 'dockerfile' | 'yaml' | 'terraform'
 export type TaskKind = 'function' | 'program' | 'query'
@@ -131,6 +131,18 @@ export const PROG_LANGS: Record<ProgLang, LangInfo> = {
     file: (kind) => (kind === 'program' ? 'Main.kt' : 'Solution.kt'),
     snippetPlaceholder: "println(best(listOf(Student(\"Ана\", listOf(10)))))",
   },
+  dart: {
+    label: 'Dart',
+    monaco: 'dart',
+    file: (kind) => (kind === 'program' ? 'main.dart' : 'solution.dart'),
+    snippetPlaceholder: "print(average([6, 8, 10]));\nprint(await fetchGrade('Ана'));",
+  },
+  flutter: {
+    label: 'Flutter',
+    monaco: 'dart',
+    file: () => 'lib/solution.dart',
+    snippetPlaceholder: "await tester.pumpWidget(const MaterialApp(home: Counter()));\nawait tester.tap(find.byIcon(Icons.add));\nawait tester.pump();\nprint(find.text('1').evaluate().length);",
+  },
   prolog: {
     label: 'Prolog',
     monaco: 'plaintext',
@@ -181,7 +193,7 @@ export const PROG_LANGS: Record<ProgLang, LangInfo> = {
 }
 
 export const LANG_ORDER: ProgLang[] = [
-  'cpp', 'c', 'java', 'python', 'javascript', 'typescript', 'csharp', 'kotlin', 'php',
+  'cpp', 'c', 'java', 'python', 'javascript', 'typescript', 'csharp', 'kotlin', 'dart', 'flutter', 'php',
   'sql', 'postgresql', 'bash', 'git', 'dockerfile', 'yaml', 'terraform', 'prolog', 'lisp', 'asm', 'web', 'uml', 'er',
   'usecase', 'sequence', 'state', 'activity', 'component', 'package', 'deployment', 'relational',
 ]

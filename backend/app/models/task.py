@@ -33,6 +33,10 @@ class Task(Base):
     generated_for: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=True)
     created_by: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    # "created" (the form / AI studio) or "imported" (Moodle); a task without an author is a built-in one
+    origin: Mapped[str] = mapped_column(String(10), nullable=False, default="created", server_default="created")
+    # the duplicates deleted when this task was added in their place: [{"title", "created_at", "origin"}]
+    replaced: Mapped[list] = mapped_column(JSONB, nullable=False, default=list, server_default="[]")
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
     test_cases: Mapped[list["TestCase"]] = relationship("TestCase", back_populates="task", cascade="all, delete-orphan", order_by="TestCase.order")

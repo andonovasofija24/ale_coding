@@ -72,7 +72,40 @@ def check(code: str, language: str, kind: str = "function") -> dict:
         return {"diagnostics": [], "skipped": True}
 
 
+def _check_flutter(code: str, slot) -> list[dict]:
+    """Flutter: the Dart analyzer on a light copy of the project (no build cache), machine-readable output."""
+    from app import languages
+    d = slot.new_dir("check")
+    bad = languages.flutter_bad_import(code)
+    if bad:
+        line = next((i + 1 for i, ln in enumerate(code.split("\n")) if ln.strip() and ln.strip() in bad), 1)
+        return [{"line": line, "column": 1, "severity": "error",
+                 "message": "Not allowed here: only dart:async/collection/convert/math/typed_data and package:flutter/..."}]
+    if not languages.flutter_available():
+        return []
+    solution = languages.flutter_project(code, d, None, full=False)
+    with open(solution, encoding="utf-8") as f:
+        line_map = _line_map(f.read(), code)
+    p = sandbox.run([languages.DART_BIN, "analyze", "--format=machine", "lib/solution.dart"], slot=slot, cwd=d,
+                    timeout=CHECK_TIMEOUT, limits=sandbox.JVM_COMPILE_LIMITS,
+                    env_extra={"FLUTTER_ROOT": languages.FLUTTER_ROOT, "DART_SUPPRESS_ANALYTICS": "true", "CI": "true"})
+    out, n_lines = [], code.count("\n") + 1
+    # SEVERITY|TYPE|CODE|FILE|LINE|COLUMN|LENGTH|MESSAGE
+    for row in (p.stdout + "\n" + p.stderr).splitlines():
+        parts = row.split("|", 7)
+        if len(parts) != 8 or not parts[3].endswith("solution.dart") or parts[0] not in ("ERROR", "WARNING"):
+            continue
+        ln = line_map.get(int(parts[4])) if parts[4].isdigit() else None
+        if ln and 1 <= ln <= n_lines:
+            out.append({"line": ln, "column": max(1, int(parts[5]) if parts[5].isdigit() else 1),
+                        "severity": "error" if parts[0] == "ERROR" else "warning",
+                        "message": parts[7].replace("\\|", "|").strip()[:500]})
+    return sorted(out[:MAX_DIAGNOSTICS], key=lambda x: (x["line"], x["column"]))
+
+
 def _check(code: str, language: str, kind: str, slot) -> list[dict]:
+    if language == "flutter":
+        return _check_flutter(code, slot)
     d = slot.new_dir("check")
     tc = TestCasePayload(type="stdin_stdout" if kind == "program" else "code_sample", test_code="", expected_output="")
     b = builder(language)(code, tc, d)

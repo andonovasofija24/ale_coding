@@ -59,7 +59,7 @@ services:
     read_only: true
     tmpfs:
       - /tmp:size=64m,mode=1777
-      - /sandbox:size=512m,mode=0711,exec  # compiled programs run from here (tmpfs is noexec by default)
+      - /sandbox:size=1024m,mode=0711,exec  # compiled programs run from here (tmpfs is noexec by default); Flutter tests need ~300 MB each
     cap_drop:
       - ALL
     cap_add:  # only what is needed to run each submission as its own unprivileged user and clean up after it
@@ -72,7 +72,7 @@ services:
     security_opt:
       - no-new-privileges:true
     pids_limit: 1024  # headless Chromium (HTML/CSS tasks) uses many threads
-    mem_limit: 2g
+    mem_limit: 3g  # one Flutter test at a time takes ~1 GB
     cpus: 2.0
     restart: unless-stopped
 
@@ -107,6 +107,23 @@ services:
       - RATE_TESTS_PER_MINUTE=${RATE_TESTS_PER_MINUTE:-20}
       - DB_POOL_SIZE=${DB_POOL_SIZE:-20}
       - DB_MAX_OVERFLOW=${DB_MAX_OVERFLOW:-30}
+      # Sign-up for everyone (FINKI e-mails + these personal providers) and its verification
+      - PERSONAL_EMAIL_DOMAINS=${PERSONAL_EMAIL_DOMAINS:-gmail.com,googlemail.com,yahoo.com,ymail.com}
+      - AUTO_APPROVE_DOCUMENTS=${AUTO_APPROVE_DOCUMENTS:-false}
+      # "I am not a robot" (Cloudflare Turnstile). Empty = not asked
+      - TURNSTILE_SITE_KEY=${TURNSTILE_SITE_KEY:-}
+      - TURNSTILE_SECRET_KEY=${TURNSTILE_SECRET_KEY:-}
+      # E-mail (confirming the address at sign-up, a forgotten password by link). Set in .env; empty SMTP_HOST = off
+      # (then accounts are confirmed at once and only the secret word resets a password). Gmail: an app password.
+      - SMTP_HOST=${SMTP_HOST:-}
+      - SMTP_PORT=${SMTP_PORT:-587}
+      - SMTP_SECURITY=${SMTP_SECURITY:-starttls}
+      - SMTP_USER=${SMTP_USER:-}
+      - SMTP_PASSWORD=${SMTP_PASSWORD:-}
+      - MAIL_FROM=${MAIL_FROM:-}
+      - MAIL_FROM_NAME=${MAIL_FROM_NAME:-ALE Admin}
+      # the links in e-mails: the public address of the tunnel below (when FRONTEND_URL is localhost)
+      - TUNNEL_METRICS_URL=http://tunnel:2000
     ports:
       - "8000:8000"
     depends_on:
@@ -124,11 +141,26 @@ services:
       context: ./frontend
       dockerfile: Dockerfile
       args:
-        - VITE_API_URL=http://localhost:8000
+        # the API through the same address as the app (nginx sends /api to the backend): works on localhost:3000
+        # and through the public tunnel alike
+        - VITE_API_URL=/api
     ports:
       - "3000:80"
     depends_on:
       - backend
+    restart: unless-stopped
+
+  # A public address for the app running on this computer, so links in e-mails open on any phone or laptop:
+  #   docker compose --profile public up --build
+  # Cloudflare's free "quick tunnel" (no account): https://<random words>.trycloudflare.com -> the app on :3000.
+  # The address is new at every start; the backend reads it from here and puts it in the e-mails. The current one:
+  #   docker compose logs tunnel | grep trycloudflare
+  tunnel:
+    image: cloudflare/cloudflared:latest
+    profiles: ["public"]
+    command: tunnel --no-autoupdate --metrics 0.0.0.0:2000 --url http://frontend:80
+    depends_on:
+      - frontend
     restart: unless-stopped
 
 volumes:

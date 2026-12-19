@@ -10,6 +10,7 @@ import AppHeader from '../../components/AppHeader'
 import Markdown from '../../components/Markdown'
 import LangChip from '../../components/LangChip'
 import { WeekPick, WeekSuggestion } from '../../components/WeekSuggest'
+import DuplicateWarning from '../../components/DuplicateWarning'
 
 export default function AdminImportPage() {
   const { t, tError } = useLanguage()
@@ -25,6 +26,8 @@ export default function AdminImportPage() {
   const [preview, setPreview] = useState<ImportPreview | null>(null)
   const [selected, setSelected] = useState<Set<number>>(new Set())
   const [open, setOpen] = useState<Set<number>>(new Set())
+  // per question: the tasks in the bank it duplicates that the importer chose to delete and replace with it
+  const [replace, setReplace] = useState<Record<number, Set<string>>>({})
   const { data: subj } = useQuery<{ subjects: SubjectSummary[] }>({ queryKey: ['subjects'], queryFn: subjectsApi.list })
   const subjects = subj?.subjects ?? []
   const [subjectId, setSubjectId] = useState('')   // where the imported tasks go (required)
@@ -60,8 +63,9 @@ export default function AdminImportPage() {
     try {
       const p: ImportPreview = await adminApi.importPreview(file)
       setPreview(p)
-      // Pre-select everything except tasks that already exist with the same title.
+      // Pre-select everything except duplicates (of a task in the bank, or of an earlier question in the file).
       setSelected(new Set(p.questions.filter((q) => !q.duplicate).map((q) => q.index)))
+      setReplace({})
       setOpen(new Set())
       setWeeks({})
       setSubjectId(p.suggested_subject_id ?? '')
@@ -85,12 +89,31 @@ export default function AdminImportPage() {
     return next
   }
 
+  // A duplicate can be imported only when every task it duplicates in the bank is chosen to be replaced, and never
+  // together with the question of the same file it repeats.
+  const chosenAll = (q: ImportQuestion) => q.duplicates.every((d) => replace[q.index]?.has(d.id))
+  const clash = (q: ImportQuestion, sel: Set<number>) => !!preview?.questions.some((r) => r.index !== q.index && sel.has(r.index)
+    && (r.index === q.duplicate_of || r.duplicate_of === q.index))
+  const selectable = (q: ImportQuestion, sel: Set<number> = selected) => chosenAll(q) && !clash(q, sel)
+  const toggleReplace = (q: ImportQuestion, id: string) => {
+    const now = new Set(replace[q.index] ?? [])
+    now.has(id) ? now.delete(id) : now.add(id)
+    setReplace((r) => ({ ...r, [q.index]: now }))
+    const all = q.duplicates.every((d) => now.has(d.id))
+    setSelected((sel) => {
+      const n = new Set(sel)
+      if (all && !clash(q, sel)) n.add(q.index); else n.delete(q.index)
+      return n
+    })
+  }
+
   const doImport = async () => {
     if (!preview) return
     const tasks = preview.questions
       .filter((q) => selected.has(q.index))
       .map(({ index, title, description, starter_code, model_solution, language, test_cases }) => ({
         title, description, starter_code, model_solution, language, test_cases, week: weeks[index] || null,
+        replace_ids: [...(replace[index] ?? [])],
       }))
     setImporting(true)
     setError('')
@@ -100,13 +123,18 @@ export default function AdminImportPage() {
       qc.invalidateQueries({ queryKey: ['tasks'] })
       navigate('/admin/tasks', { state: { imported: res.created } })
     } catch (err: any) {
-      setError(tError(err.response?.data?.detail, 'import.commitFailed'))
+      const detail = err.response?.data?.detail
+      if (err.response?.status === 409 && detail?.code) {
+        const q = preview.questions.filter((x) => selected.has(x.index))[detail.index]
+        setError(t(detail.code === 'task.duplicate' ? 'dup.importBlocked' : 'dup.inFile', { title: q?.title ?? '' }))
+      } else setError(tError(detail, 'import.commitFailed'))
     } finally {
       setImporting(false)
     }
   }
 
-  const allSelected = !!preview && preview.questions.length > 0 && selected.size === preview.questions.length
+  const pickable = preview ? preview.questions.filter((q) => !q.duplicate) : []
+  const allSelected = !!preview && pickable.length > 0 && pickable.every((q) => selected.has(q.index))
 
   return (
     <div className="min-h-screen bg-paper pb-28">
@@ -208,7 +236,11 @@ export default function AdminImportPage() {
                     type="checkbox"
                     className="w-4 h-4 accent-cobalt"
                     checked={allSelected}
-                    onChange={() => setSelected(allSelected ? new Set() : new Set(preview.questions.map((q) => q.index)))}
+                    onChange={() => setSelected((sel) => {
+                      // every question that is not a duplicate (the duplicates chosen for replacing stay as they are)
+                      const dupsChosen = preview.questions.filter((q) => q.duplicate && sel.has(q.index)).map((q) => q.index)
+                      return new Set(allSelected ? dupsChosen : [...dupsChosen, ...pickable.map((q) => q.index)])
+                    })}
                   />
                   {t('import.selectAll')}
                   {subjectId && (
@@ -225,8 +257,13 @@ export default function AdminImportPage() {
                       key={q.index}
                       q={q}
                       checked={selected.has(q.index)}
+                      disabled={!selected.has(q.index) && !selectable(q)}
                       expanded={open.has(q.index)}
-                      onCheck={() => setSelected((s) => toggle(s, q.index))}
+                      onCheck={() => setSelected((s) => (s.has(q.index) || selectable(q, s) ? toggle(s, q.index) : s))}
+                      sameAs={q.duplicate_of != null ? preview.questions.find((r) => r.index === q.duplicate_of)?.title : undefined}
+                      dups={q.duplicates.length > 0 ? (
+                        <DuplicateWarning compact dups={q.duplicates} replace={replace[q.index] ?? new Set()} onToggle={(id) => toggleReplace(q, id)} />
+                      ) : null}
                       onExpand={() => setOpen((s) => toggle(s, q.index))}
                       week={subjectId ? (
                         <WeekPick value={weeks[q.index] ?? ''} onChange={(w) => setWeeks((x) => ({ ...x, [q.index]: w }))}
@@ -273,19 +310,23 @@ export default function AdminImportPage() {
   )
 }
 
-function QuestionRow({ q, checked, expanded, onCheck, onExpand, week }: {
-  q: ImportQuestion; checked: boolean; expanded: boolean; onCheck: () => void; onExpand: () => void; week?: ReactNode
+function QuestionRow({ q, checked, disabled, expanded, onCheck, onExpand, week, dups, sameAs }: {
+  q: ImportQuestion; checked: boolean; disabled: boolean; expanded: boolean; onCheck: () => void; onExpand: () => void
+  week?: ReactNode
+  dups?: ReactNode     // the bank's tasks it duplicates, each with "delete and replace"
+  sameAs?: string      // the title of an earlier question of the file it repeats
 }) {
   const { t } = useLanguage()
   const visible = q.test_cases.filter((tc) => !tc.is_hidden).length
   const hidden = q.test_cases.length - visible
   const isProgram = q.test_cases.every((tc) => tc.type === 'stdin_stdout')
-  const warnings = [...(q.duplicate ? ['duplicate'] : []), ...q.warnings]
+  const warnings = q.warnings
 
   return (
     <li className={checked ? '' : 'bg-paper/40'}>
       <div className="flex items-start gap-3 px-4 py-3.5">
-        <input type="checkbox" checked={checked} onChange={onCheck} className="mt-1 w-4 h-4 accent-cobalt shrink-0" aria-label={q.title} />
+        <input type="checkbox" checked={checked} onChange={onCheck} disabled={disabled} className="mt-1 w-4 h-4 accent-cobalt shrink-0 disabled:opacity-40"
+          aria-label={q.title} title={disabled ? t('dup.pickFirst') : undefined} />
         <button onClick={onExpand} className="min-w-0 flex-1 text-left" aria-expanded={expanded}>
           <span className="flex items-center gap-2">
             <span className={`font-semibold truncate ${checked ? 'text-ink' : 'text-ink-muted'}`}>{q.title}</span>
@@ -313,6 +354,13 @@ function QuestionRow({ q, checked, expanded, onCheck, onExpand, week }: {
           )}
         </button>
       </div>
+      {(dups || sameAs) && (
+        <div className="px-4 pb-3 pl-11 -mt-1.5 space-y-2">
+          {dups && <p className="text-[12.5px] font-semibold text-bad flex items-center gap-1.5"><AlertTriangle size={13} /> {t('dup.importLead')}</p>}
+          {dups}
+          {sameAs && <p className="text-[12.5px] font-semibold text-bad flex items-center gap-1.5"><AlertTriangle size={13} /> {t('dup.sameInFile', { title: sameAs })}</p>}
+        </div>
+      )}
       {week && <div className="px-4 pb-3 pl-11 -mt-1.5">{week}</div>}
 
       {expanded && (

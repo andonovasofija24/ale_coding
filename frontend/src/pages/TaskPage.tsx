@@ -3,11 +3,14 @@ import { useParams, Link, useSearchParams } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import Editor from '@monaco-editor/react'
 import { defineAleTheme, editorTheme } from '../components/editorTheme'
+import { AUTO_INDENT_OPTIONS, indentSize } from '../lib/autoIndent'
 import LangChip from '../components/LangChip'
 import { langClass, langInfo, taskKind } from '../lib/languages'
 import Markdown from '../components/Markdown'
-import { tasksApi, sessionsApi } from '../services/api'
-import { Task, Session, AgentMessage, RunTestsResponse, AIPolicy } from '../types'
+import { tasksApi, sessionsApi, solutionsApi, focusApi } from '../services/api'
+import { FinishButtons } from '../components/FinalSolution'
+import { useAuth } from '../contexts/AuthContext'
+import { Task, Session, AgentMessage, RunTestsResponse, AIPolicy, Submission } from '../types'
 import UsageBar from '../components/UsageBar'
 import StepsPanel from '../components/StepsPanel'
 import AgentChat from '../components/AgentChat'
@@ -37,6 +40,13 @@ export default function TaskPage() {
   const { taskId } = useParams<{ taskId: string }>()
   // a teacher looking at the task as students see it (from the task form)
   const preview = useSearchParams()[0].get('preview') === '1'
+  const focusParam = useSearchParams()[0].get('focus')   // opened from a FocusLab session (handed in there; a group may share it)
+  // opened some other way (the subject's list, a link, the home page): a session going on now that has this task
+  // still counts, so the student can always hand in for the group (teammates by e-mail)
+  const { user: who } = useAuth()
+  const { data: activeFocus } = useQuery({ queryKey: ['focus-active'], queryFn: focusApi.active,
+    enabled: !focusParam && !preview && who?.role === 'student', staleTime: 15_000 })
+  const focusId = focusParam ?? activeFocus?.sessions.find((x) => x.active && x.task_ids?.includes(taskId ?? ''))?.id ?? null
   const qc = useQueryClient()
   const { t, tError } = useLanguage()
   const [sessionError, setSessionError] = useState<string | null>(null)
@@ -64,7 +74,9 @@ export default function TaskPage() {
     queryKey: ['ai-policy', taskId], queryFn: () => tasksApi.aiPolicy(taskId!), enabled: !!taskId, retry: 0,
   })
   const restricted = false
-  const draftKey = `ale-draft:${taskId}`
+  // the code typed without the tutor is kept in this browser per person (one computer may be shared)
+  const { user: me } = useAuth()
+  const draftKey = `ale-draft:${me?.id ?? 'anon'}:${taskId}`
   const editorRef = useRef<any>(null)
   const monacoRef = useRef<any>(null)
 
@@ -79,26 +91,36 @@ export default function TaskPage() {
     enabled: !!taskId,
   })
 
-  // Wait for BOTH the task and the session query: if the task arrived first, the editor would start from the
-  // starter code and "Run tests" would test that instead of the student's saved code.
+  // the student's solution kept on the server: a draft ("finish later") or the final one (scored)
+  const { user } = useAuth()
+  const isStudent = user?.role === 'student'
+  const { data: sub, isLoading: subLoading } = useQuery<Submission | null>({
+    queryKey: ['submission', taskId], queryFn: () => solutionsApi.mine(taskId!), enabled: !!taskId && isStudent,
+  })
+
+  // Wait for the task, the session and the saved solution: if the task arrived first, the editor would start from
+  // the starter code and "Run tests" would test that instead of the student's saved code.
   useEffect(() => {
-    if (!codeInitialized && task && !sessionLoading) {
+    if (!codeInitialized && task && !sessionLoading && !(isStudent && subLoading)) {
       let draft: string | null = null
-      try { draft = localStorage.getItem(draftKey) } catch { /* storage unavailable */ }
-      const initial = session?.current_code || draft || task.starter_code || ''
+      try { draft = localStorage.getItem(draftKey) ?? (isStudent ? localStorage.getItem(`ale-draft:${taskId}`) : null) } catch { /* storage unavailable */ }  // (the older key: one per task)
+      // the newer of the tutor session's code and the solution saved with "finish later" / confirmed
+      const saved = sub && (!session || !session.updated_at || (sub.updated_at ?? '') >= session.updated_at) ? sub.code : ''
+      // a teacher's preview shows what a student gets the first time: the starter code (never their own attempts)
+      const initial = preview ? (task.starter_code || '') : (saved || session?.current_code || draft || task.starter_code || '')
       setCode(initial)
       setCodeInitialized(true)
       const last = loadRun(task.id)  // coming back from the tests page: show the same results again
       if (last && last.code === initial) setTestResults(last.results)
     }
-  }, [session, task, sessionLoading, codeInitialized, draftKey])
+  }, [session, task, sessionLoading, codeInitialized, draftKey, sub, subLoading, isStudent, preview])
 
   // Without the step-by-step tutor there is no session to save into, so the code is kept in this browser.
   useEffect(() => {
-    if (!codeInitialized || session) return
+    if (!codeInitialized || session || preview) return
     const id = setTimeout(() => { try { localStorage.setItem(draftKey, code) } catch { /* ignore */ } }, 800)
     return () => clearTimeout(id)
-  }, [code, codeInitialized, session, draftKey])
+  }, [code, codeInitialized, session, draftKey, preview])
 
   // HTML/CSS tasks open with the live preview
   const isWeb = task?.language === 'web'
@@ -370,6 +392,10 @@ export default function TaskPage() {
               <span className="marker">{t('steps.step', { n: session.current_step + 1 })}</span>
             </span>
           ) : null}
+          {isStudent && !preview && taskId && (
+            <FinishButtons taskId={taskId} code={code} sub={sub} focusId={focusId}
+              backTo={focusId && task.subject_id ? `/subjects/${task.subject_id}/focus/${focusId}` : task.subject_id ? `/subjects/${task.subject_id}` : '/'} />
+          )}
           {task.can_edit && !preview && (
             <Link to={`/admin/tasks/${taskId}/edit`} className="btn-secondary btn-sm" title={t('task.editHint')}>
               <Pencil size={14} /> <span className="hidden sm:inline">{t('task.edit')}</span>
@@ -504,7 +530,8 @@ export default function TaskPage() {
                 minimap: { enabled: false },
                 scrollBeyondLastLine: false,
                 wordWrap: 'on',
-                tabSize: 4,
+                tabSize: indentSize(info.monaco),
+                ...AUTO_INDENT_OPTIONS,
                 automaticLayout: true,
                 padding: { top: 16, bottom: 16 },
                 renderLineHighlight: 'all',

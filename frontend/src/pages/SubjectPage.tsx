@@ -1,10 +1,12 @@
-import { Fragment, useEffect, useMemo, useState } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   ArrowLeft, BookOpen, CalendarRange, CheckCircle2, ChevronRight, CircleDot, ExternalLink, FilePlus2, KeyRound, Loader2, Pencil, PenLine,
   Save, Sparkles, Users, Wand2, X,
+  Radio,
 } from 'lucide-react'
+import FocusSubject from '../components/FocusSubject'
 import { subjectsApi } from '../services/api'
 import { useAuth } from '../contexts/AuthContext'
 import { useLanguage } from '../i18n/LanguageContext'
@@ -15,9 +17,10 @@ import TaskRows from '../components/TaskRows'
 import Avatar from '../components/Avatar'
 import SemesterBar from '../components/SemesterBar'
 import { langClass, langInfo } from '../lib/languages'
+import { useDialogKeys } from '../lib/keys'
 import EmptyState, { IconTile } from '../components/EmptyState'
 
-type Tab = 'tasks' | 'plan'
+type Tab = 'tasks' | 'plan' | 'focus'
 
 /** One subject: its practice tasks week by week (the current week marked), its 12-week plan (what is taught when —
  *  the AI tutor follows it), its teachers, and practice with AI. A teacher of the subject keeps the plan and posts
@@ -27,15 +30,18 @@ export default function SubjectPage() {
   const { t } = useLanguage()
   const { user } = useAuth()
   const qc = useQueryClient()
-  const { data: s, isLoading } = useQuery<SubjectDetail>({ queryKey: ['subject', subjectId], queryFn: () => subjectsApi.get(subjectId!) })
+  const { data: s, isLoading } = useQuery<SubjectDetail>({ queryKey: ['subject', subjectId], queryFn: () => subjectsApi.get(subjectId!),
+    refetchInterval: 30_000 })   // sessions opened / ended / deleted meanwhile show up (or go) by themselves
   const [filter, setFilter] = useState('all')
-  const [tab, setTab] = useState<Tab>('tasks')
+  const [tab, setTab] = useState<Tab>(() => { const v = new URLSearchParams(window.location.search).get('tab'); return v === 'plan' || v === 'focus' ? v : 'tasks' })
+  const savedForLater = !!(useLocation().state as { savedForLater?: boolean } | null)?.savedForLater
 
   if (isLoading || !s) {
     return <Shell><div className="flex justify-center py-20 text-ink-muted"><Loader2 className="animate-spin" /></div></Shell>
   }
   const langs = [...new Set(s.tasks.map((x) => x.language))]
-  const shown = filter === 'all' ? s.tasks : s.tasks.filter((x) => x.language === filter)
+  const fromSessions = s.tasks.filter((x) => x.sessions?.length).length
+  const shown = filter === 'all' ? s.tasks : filter === 'focus' ? s.tasks.filter((x) => x.sessions?.length) : s.tasks.filter((x) => x.language === filter)
   const done = s.tasks.filter((x) => x.status === 'completed').length
   const week = s.plan.week
   const nowWeek = week != null && week >= 1 && week <= 12 ? s.plan.weeks[week - 1] : null
@@ -51,6 +57,9 @@ export default function SubjectPage() {
       <Link to="/" className="inline-flex items-center gap-1.5 text-sm text-ink-muted hover:text-ink">
         <ArrowLeft size={15} /> {t('subj.all')}
       </Link>
+      {savedForLater && (
+        <p role="status" className="mt-3 text-sm font-semibold text-ok bg-ok-soft rounded-lg px-4 py-2.5">{t('final.savedForLater')}</p>
+      )}
 
       {/* hero in the subject's colour */}
       <header className="mt-3 relative overflow-hidden rounded-2xl border-2 border-ink/90 shadow-[4px_4px_0_rgba(26,34,51,.9)]" style={{ background: s.color }}>
@@ -95,10 +104,10 @@ export default function SubjectPage() {
       </header>
 
       <div role="tablist" className="mt-6 flex gap-1 border-b-2 border-line">
-        {(['tasks', 'plan'] as Tab[]).map((k) => (
+        {(['tasks', 'plan', 'focus'] as Tab[]).map((k) => (
           <button key={k} role="tab" aria-selected={tab === k} onClick={() => setTab(k)}
             className={`h-10 px-3.5 -mb-[2px] border-b-[3px] text-sm font-bold inline-flex items-center gap-1.5 ${tab === k ? 'border-ink text-ink' : 'border-transparent text-ink-muted hover:text-ink'}`}>
-            {k === 'tasks' ? <BookOpen size={15} /> : <CalendarRange size={15} />} {t(k === 'tasks' ? 'subj.tasks' : 'plan.tab')}
+            {k === 'tasks' ? <BookOpen size={15} /> : k === 'plan' ? <CalendarRange size={15} /> : <Radio size={15} />} {t(k === 'tasks' ? 'subj.tasks' : k === 'plan' ? 'plan.tab' : 'focus.tab')}
             {k === 'tasks' && <span className="text-[11px] tabular-nums rounded-full bg-paper border border-line px-1.5">{s.tasks.length}</span>}
           </button>
         ))}
@@ -106,9 +115,21 @@ export default function SubjectPage() {
 
       <div className="mt-6 grid lg:grid-cols-[minmax(0,1fr)_21rem] gap-6 items-start">
         <section>
-          {tab === 'plan' ? <PlanView s={s} /> : <>
+          {tab === 'focus' ? <FocusSubject s={s} /> : tab === 'plan' ? <PlanView s={s} /> : <>
             <div className="flex flex-wrap items-center gap-2">
-              <p className="text-[13px] text-ink-muted mr-auto max-w-lg">{s.plan.weeks.some((w) => w.title || w.topics) ? t('subj.byWeekHint') : t('subj.tasksHint')}</p>
+              {user && user.role !== 'student' ? (
+                <p className="text-[13px] text-ink-muted mr-auto max-w-lg" data-tour="subject-staff">
+                  {s.teaches ? t('sol.subjectHint') : t('sol.subjectHintNotYours')}{' '}
+                  {s.teaches && <Link to={`/admin/tasks?subject=${s.id}`} className="font-semibold text-cobalt hover:underline">{t('sol.toBank')}</Link>}
+                </p>
+              ) : <p className="text-[13px] text-ink-muted mr-auto max-w-lg">{s.plan.weeks.some((w) => w.title || w.topics) ? t('subj.byWeekHint') : t('subj.tasksHint')}</p>}
+              {fromSessions > 0 && (
+                <button onClick={() => setFilter(filter === 'focus' ? 'all' : 'focus')} aria-pressed={filter === 'focus'}
+                  className={`h-7 px-2.5 rounded-full border text-[12.5px] font-semibold inline-flex items-center gap-1.5 ${
+                    filter === 'focus' ? 'bg-ink border-ink text-white' : 'bg-surface border-line text-ink-muted hover:text-ink'}`}>
+                  <Radio size={12} /> {t('focus.filter', { n: fromSessions })}
+                </button>
+              )}
               {langs.length > 1 && ['all', ...langs].map((l) => (
                 <button key={l} onClick={() => setFilter(l)} aria-pressed={filter === l}
                   className={`${l === 'all' ? '' : langClass(l)} h-7 px-2.5 rounded-full border text-[12.5px] font-semibold flex items-center gap-1.5 ${
@@ -121,7 +142,8 @@ export default function SubjectPage() {
             <div className="mt-3">
               {s.tasks.length === 0 ? (
                 <EmptyState icon={<BookOpen size={24} />} tone="cobalt" title={t('subj.noTasks')} text={s.teaches ? t('subj.noTasksTeacher') : t('subj.noTasksAi')} />
-              ) : <TasksByWeek tasks={shown} plan={s.plan} />}
+              ) : <TasksByWeek tasks={shown} plan={s.plan}
+                    staff={user && user.role !== 'student' ? { subjectId: s.id, teaches: !!s.teaches } : undefined} />}
             </div>
 
             {s.teaches && <StudentPracticeSection subjectId={s.id} />}
@@ -144,6 +166,7 @@ export default function SubjectPage() {
               <div className="mt-3 flex flex-wrap gap-2">
                 <Link to={`/admin/tasks/new?subject=${s.id}${week && week <= 12 ? `&week=${week}` : ''}`} className="btn-primary btn-sm"><FilePlus2 size={14} /> {t('subj.newTask')}</Link>
                 <button className="btn-secondary btn-sm" onClick={() => setTab('plan')}><CalendarRange size={14} /> {t('plan.edit')}</button>
+                <button className="btn-secondary btn-sm" onClick={() => setTab('focus')}><Radio size={14} /> {t('focus.new')}</button>
               </div>
             </section>
           )}
@@ -157,14 +180,14 @@ export default function SubjectPage() {
 }
 
 /** The subject's tasks in the weeks of its plan: taught weeks, this week (marked), later weeks, and tasks for any time. */
-function TasksByWeek({ tasks, plan }: { tasks: SubjectTask[]; plan: SubjectPlan }) {
+function TasksByWeek({ tasks, plan, staff }: { tasks: SubjectTask[]; plan: SubjectPlan; staff?: { subjectId: string; teaches: boolean } }) {
   const { t } = useLanguage()
   const groups = useMemo(() => {
     const m = new Map<number | null, SubjectTask[]>()
     for (const x of tasks) m.set(x.week ?? null, [...(m.get(x.week ?? null) ?? []), x])
     return [...m.entries()].sort((a, b) => (a[0] ?? 99) - (b[0] ?? 99))
   }, [tasks])
-  if (groups.length === 1 && groups[0][0] === null) return <TaskRows tasks={tasks} />
+  if (groups.length === 1 && groups[0][0] === null) return <TaskRows tasks={tasks} staff={staff} />
   return (
     <div className="space-y-5">
       {groups.map(([w, list]) => {
@@ -179,7 +202,7 @@ function TasksByWeek({ tasks, plan }: { tasks: SubjectTask[]; plan: SubjectPlan 
               {state === 'now' && <span className="text-[11px] font-bold rounded-full bg-marker px-2">{t('plan.thisWeek')}</span>}
               {state === 'later' && <span className="text-[11px] font-semibold text-ink-muted">{t('plan.later')}</span>}
             </h3>
-            <TaskRows tasks={list} />
+            <TaskRows tasks={list} staff={staff} />
           </div>
         )
       })}
@@ -498,9 +521,11 @@ function StudentPracticeSection({ subjectId }: { subjectId: string }) {
 function WorkModal({ taskId, onClose }: { taskId: string; onClose: () => void }) {
   const { t } = useLanguage()
   const { data } = useQuery<PracticeWork>({ queryKey: ['practice-work', taskId], queryFn: () => subjectsApi.practiceWork(taskId) })
+  const codeBox = useRef<HTMLPreElement>(null)
+  const backdrop = useDialogKeys(onClose)
   return (
     <div className="fixed inset-0 z-50 bg-ink/50 flex items-start sm:items-center justify-center p-4" role="dialog" aria-modal="true" aria-label={data?.title ?? ''}
-      onKeyDown={(e) => { if (e.key === 'Escape') onClose() }}>
+      {...backdrop}>
       <div className="card-stamp w-full max-w-3xl p-5 max-h-[90vh] flex flex-col">
         <div className="flex items-start gap-2">
           <div className="flex-1 min-w-0">
@@ -521,7 +546,7 @@ function WorkModal({ taskId, onClose }: { taskId: string; onClose: () => void })
                 </li>
               ))}
             </ol>
-            <pre className="rounded-lg bg-ink text-white/90 text-[12.5px] leading-relaxed p-3 overflow-auto font-mono min-h-[12rem]">{data.code || t('sp.noCode')}</pre>
+            <pre ref={codeBox} className="rounded-lg bg-ink text-white/90 text-[12.5px] leading-relaxed p-3 overflow-auto font-mono min-h-[12rem]">{data.code || t('sp.noCode')}</pre>
           </div>
         )}
       </div>

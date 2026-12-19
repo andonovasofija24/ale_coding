@@ -22,7 +22,7 @@ from app.services import ai_config, observability
 
 PROG_NAMES = {"cpp": "C++", "c": "C", "java": "Java", "python": "Python", "javascript": "JavaScript", "sql": "SQL",
               "postgresql": "PostgreSQL", "typescript": "TypeScript", "php": "PHP", "bash": "Bash", "csharp": "C#",
-              "kotlin": "Kotlin", "prolog": "Prolog", "lisp": "Common Lisp", "asm": "x86-64 assembly (NASM)",
+              "kotlin": "Kotlin", "dart": "Dart", "flutter": "Flutter (Dart)", "prolog": "Prolog", "lisp": "Common Lisp", "asm": "x86-64 assembly (NASM)",
               "web": "HTML/CSS/JavaScript", "uml": "UML class diagram", "er": "ER diagram",
               "usecase": "UML use case diagram", "state": "UML state machine diagram", "activity": "UML activity diagram",
               "component": "UML component diagram", "package": "UML package diagram", "deployment": "UML deployment diagram",
@@ -31,7 +31,7 @@ PROG_NAMES = {"cpp": "C++", "c": "C", "java": "Java", "python": "Python", "javas
               "yaml": "YAML (GitHub Actions / docker-compose / Kubernetes)", "terraform": "Terraform (HCL)"}
 _FENCES = {"cpp": "cpp", "c": "c", "java": "java", "python": "python", "javascript": "javascript", "sql": "sql",
            "postgresql": "sql", "typescript": "typescript", "php": "php", "bash": "bash", "csharp": "csharp",
-           "kotlin": "kotlin", "prolog": "prolog", "lisp": "lisp", "asm": "nasm", "web": "html", "uml": "json", "er": "json", "usecase": "json", "state": "json",
+           "kotlin": "kotlin", "dart": "dart", "flutter": "dart", "prolog": "prolog", "lisp": "lisp", "asm": "nasm", "web": "html", "uml": "json", "er": "json", "usecase": "json", "state": "json",
            "activity": "json", "component": "json", "package": "json", "deployment": "json", "relational": "json",
            "sequence": "json", "git": "bash", "dockerfile": "dockerfile", "yaml": "yaml", "terraform": "hcl"}
 
@@ -121,6 +121,9 @@ def _harness_note(prog_lang: str, task_kind: str) -> str:
                    "bash": "The program is a Bash script that reads standard input (read) and prints with echo/printf.",
                    "csharp": "The program needs a class with static void Main; it reads Console.ReadLine().",
                    "kotlin": "The program needs fun main(); it reads input with readln() / readLine().",
+                   "dart": "The program needs void main(); it reads input with stdin.readLineSync() (import 'dart:io') "
+                           "and prints with print().",
+                   "flutter": "Flutter tasks cannot be PROGRAM tasks: use the FUNCTION kind with widget tests.",
                    "prolog": "The program defines main/0, which reads standard input and writes the answer (SWI-Prolog).",
                    "lisp": "The program is a Common Lisp script (SBCL): top-level forms that read *standard-input*.",
                    "asm": "The program is x86-64 NASM assembly with `main` (linked with gcc, can call printf/scanf) "
@@ -145,6 +148,21 @@ def _harness_note(prog_lang: str, task_kind: str) -> str:
                           "static); student classes stay top-level. A student-written Main would break the tests.",
                 "kotlin": "The platform adds `fun main() { <test> }` below the student's code, so the student must "
                           "not write their own main().",
+                "dart": "The platform adds `Future<void> main() async { <test> }` below the student's code (dart:async, "
+                        "dart:collection, dart:convert, dart:io and dart:math are already imported), so the student "
+                        "must not write their own main(); a test may `await` the student's Futures and print() results.",
+                "flutter": "The student writes Flutter widgets/classes/functions (package:flutter/material.dart is "
+                           "imported; only dart:async/collection/convert/math/typed_data and package:flutter/... may be "
+                           "imported). Each test is the BODY of `testWidgets('ALE', (WidgetTester tester) async { "
+                           "<test> })` (flutter_test, material and services are imported): it pumps the student's "
+                           "widget, e.g. `await tester.pumpWidget(const MaterialApp(home: Counter()));`, interacts "
+                           "(`await tester.tap(find.byIcon(Icons.add)); await tester.pump();`, `enterText`, "
+                           "`pumpAndSettle`) and PRINTS what it checks — e.g. `print(find.text('1').evaluate().length);` "
+                           "or `print(tester.widget<Text>(find.byKey(const Key('total'))).data);` — and the printed lines "
+                           "are compared with the expected output. Prefer print() over expect(), so a wrong answer "
+                           "shows what the student's widget did. Keep tests few (each runs ~10 s). Widgets must not "
+                           "need network, files or plugins (no http, no shared_preferences, no images from the "
+                           "internet).",
                 "prolog": "The student writes facts and rules (SWI-Prolog). Each test is a goal run after loading "
                           "them; a test that fails prints `false`. No main/0 is needed.",
                 "lisp": "The student writes definitions (defun, defstruct...); each test's forms run after them "
@@ -723,7 +741,8 @@ If a part can't be read, leave it out.
 """ + _DIAGRAM_FORMAT
 
 
-async def _vision(system: str, text: str, images: list[bytes], operation: str) -> str:
+async def _vision(system: str, text: str, images: list[bytes], operation: str, media_type: str = "image/png",
+                  max_tokens: int = 16000) -> str:
     """One request with pictures, straight to the provider's SDK (the agent library does not pass pictures on)."""
     import base64
     cfg = ai_config.current()
@@ -735,8 +754,8 @@ async def _vision(system: str, text: str, images: list[bytes], operation: str) -
         if cfg.provider == "anthropic":
             from anthropic import AsyncAnthropic
             client = AsyncAnthropic(api_key=cfg.api_key)
-            content = [{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": p}} for p in pics]
-            r = await client.messages.create(model=cfg.model, max_tokens=16000, system=system,
+            content = [{"type": "image", "source": {"type": "base64", "media_type": media_type, "data": p}} for p in pics]
+            r = await client.messages.create(model=cfg.model, max_tokens=max_tokens, system=system,
                                              messages=[{"role": "user", "content": content + [{"type": "text", "text": text}]}])
             out = "".join(getattr(b, "text", "") for b in r.content)
             tokens = (r.usage.input_tokens, r.usage.output_tokens)
@@ -745,8 +764,8 @@ async def _vision(system: str, text: str, images: list[bytes], operation: str) -
             client = AsyncOpenAI(api_key=cfg.api_key,
                                  base_url=cfg.base_url if cfg.provider == "openai_compatible" and cfg.base_url else None)
             content = [{"type": "text", "text": text}] + \
-                [{"type": "image_url", "image_url": {"url": f"data:image/png;base64,{p}", "detail": "high"}} for p in pics]
-            r = await client.chat.completions.create(model=cfg.model, max_tokens=16000,
+                [{"type": "image_url", "image_url": {"url": f"data:{media_type};base64,{p}", "detail": "high"}} for p in pics]
+            r = await client.chat.completions.create(model=cfg.model, max_tokens=max_tokens,
                                                      messages=[{"role": "system", "content": system}, {"role": "user", "content": content}])
             out = r.choices[0].message.content or ""
             tokens = (r.usage.prompt_tokens if r.usage else 0, r.usage.completion_tokens if r.usage else 0)
@@ -909,6 +928,41 @@ Student's solution (passes all tests):
 Give your suggestions.{_curr()}{_language_reminder(response_language)}"""
     agent = _make_agent(IMPROVE_SYSTEM_PROMPT, response_language, prog_language)
     return str(await _invoke(agent, prompt, "task_improve")).strip()
+
+
+COMPARE_SYSTEM_PROMPT = """You are a programming teacher. A student has handed in their final solution of a task; now
+they see the teacher's model solution and want to understand how the two differ.
+Rules:
+- 3 to 5 short bullet points (Markdown list), most important first; then one sentence on what to take away.
+- Compare the approach (the idea, the algorithm, the data structures), the efficiency (time and memory, with O-notation
+  when it helps) and the style (readability, naming, repetition, edge cases).
+- Be concrete: name the lines, variables or constructs you mean, in both solutions.
+- If the student's solution is a different but valid approach, say so and say when each would be the better choice.
+  Never call a different way wrong just because it differs.
+- Do NOT rewrite either solution; a tiny snippet (max 3 lines) is fine to make a point.
+- The student's points are already given; do not grade.
+"""
+
+
+async def compare_solutions(task_title: str, task_description: str, student_code: str, model_solution: str,
+                            response_language: Lang = "en", prog_language: str = "cpp") -> str:
+    """After the final solution is confirmed: how it differs from the model solution (one AI call)."""
+    prompt = f"""Task: {task_title}
+{task_description}
+
+Student's final solution:
+```{_fence(prog_language)}
+{student_code}
+```
+
+Model solution:
+```{_fence(prog_language)}
+{model_solution}
+```
+
+Compare them.{_language_reminder(response_language)}"""
+    agent = _make_agent(COMPARE_SYSTEM_PROMPT, response_language, prog_language)
+    return str(await _invoke(agent, prompt, "compare")).strip()
 
 
 # ---------------------------------------------------------------------------

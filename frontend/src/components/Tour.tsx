@@ -2,7 +2,7 @@ import { createContext, ReactNode, useCallback, useContext, useEffect, useLayout
 import { useLocation, useNavigate } from 'react-router-dom'
 import {
   BookOpen, ClipboardList, Code2, Compass, Eye, FileText, Flag, FlaskConical, GraduationCap, IdCard, KeyRound, Languages,
-  Library, PanelsTopLeft, Play, Plus, Route, Settings2, Sparkles, TerminalSquare, User, Users, X,
+  Library, PanelsTopLeft, Play, Plus, Radio, Route, Settings2, Sparkles, TerminalSquare, User, Users, X,
 } from 'lucide-react'
 import { useAuth } from '../contexts/AuthContext'
 import { useLanguage } from '../i18n/LanguageContext'
@@ -11,7 +11,7 @@ import { isNewcomer, mainTour, markTourDone, OFFER_KEY, START_KEY, takeFlag, tou
 const ICONS: Record<string, typeof Compass> = {
   sparkles: Sparkles, cap: GraduationCap, key: KeyRound, library: Library, user: User, id: IdCard, languages: Languages,
   compass: Compass, flag: Flag, plus: Plus, book: BookOpen, settings: Settings2, file: FileText, eye: Eye, code: Code2,
-  terminal: TerminalSquare, flask: FlaskConical, route: Route, play: Play, tabs: PanelsTopLeft, users: Users, clipboard: ClipboardList,
+  terminal: TerminalSquare, flask: FlaskConical, route: Route, play: Play, tabs: PanelsTopLeft, users: Users, clipboard: ClipboardList, radio: Radio,
 }
 
 interface TourCtx {
@@ -64,7 +64,8 @@ export function TourProvider({ children }: { children: ReactNode }) {
   // After any other sign-in: only an offer — the person decides.
   const [offer, setOffer] = useState(false)
   useEffect(() => {
-    if (!user || !user.profile_complete || pathname === '/welcome') return
+    // not before the account is confirmed and its basics are there
+    if (!user || !user.profile_complete || user.email_pending || ['/welcome', '/confirm', '/verify-email'].includes(pathname)) return
     if (takeFlag(START_KEY)) {
       const id = setTimeout(() => setTour((cur) => cur ?? mainTour(user.role)), 700)
       return () => clearTimeout(id)
@@ -126,14 +127,22 @@ function TourStepView({ step, n, total, onBack, onNext, onSkip }: {
   useEffect(() => { if (missing) onNext() }, [missing]) // eslint-disable-line react-hooks/exhaustive-deps
   useLayoutEffect(() => { if (card.current) setCardH(card.current.offsetHeight) })
   useEffect(() => {
+    // capture phase: the tour is on top of everything, even when the code editor still has the focus
     const key = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onSkip()
-      if (e.key === 'ArrowRight' || e.key === 'Enter') onNext()
-      if (e.key === 'ArrowLeft') onBack()
+      const onButton = (e.target as HTMLElement | null)?.tagName === 'BUTTON'
+      const act = e.key === 'Escape' ? onSkip
+        : e.key === 'ArrowRight' || (e.key === 'Enter' && !onButton) ? onNext   // Enter on a button = its own click
+        : e.key === 'ArrowLeft' ? onBack : null
+      if (!act) return
+      e.preventDefault(); e.stopPropagation()
+      act()
     }
-    window.addEventListener('keydown', key)
-    return () => window.removeEventListener('keydown', key)
+    window.addEventListener('keydown', key, true)
+    return () => window.removeEventListener('keydown', key, true)
   }, [onNext, onBack, onSkip])
+  // each step: the focus on "Next", so the arrows and Enter belong to the tour (not to a field behind it)
+  const nextBtn = useRef<HTMLButtonElement>(null)
+  useEffect(() => { nextBtn.current?.focus({ preventScroll: true }) }, [n])
 
   const Icon = ICONS[step.icon ?? 'compass'] ?? Compass
   const pad = 8, W = Math.min(360, window.innerWidth - 24)
@@ -150,11 +159,12 @@ function TourStepView({ step, n, total, onBack, onNext, onSkip }: {
     else if (rect.left - gap >= W + 12) pos = { top: clampTop(rect.top), left: rect.left - gap - W, width: W }
     else pos = { top: clampTop(Math.min(rect.top + rect.height, window.innerHeight) - cardH - 24), left: Math.min(rect.left + rect.width, window.innerWidth) - W - 24, width: W }
   } else {
-    pos = { top: '50%', left: '50%', width: Math.min(440, window.innerWidth - 24), transform: 'translate(-50%, -50%)' }
+    pos = { top: '50%', left: '50%', width: Math.min(step.image ? 640 : 440, window.innerWidth - 24), transform: 'translate(-50%, -50%)',
+            maxHeight: 'calc(100vh - 24px)', overflowY: 'auto' }
   }
   const last = n + 1 === total
   return (
-    <div className="fixed inset-0 z-[100]" role="dialog" aria-modal="true" aria-labelledby="tour-title">
+    <div className="fixed inset-0 z-[100]" role="dialog" aria-modal="true" aria-labelledby="tour-title" data-tour-open>
       {/* the dimmed page with a window around the element */}
       {rect ? (
         <div className="fixed rounded-xl border-[3px] border-[#FCC419] transition-all duration-300 pointer-events-none"
@@ -171,13 +181,23 @@ function TourStepView({ step, n, total, onBack, onNext, onSkip }: {
           <button onClick={onSkip} className="btn-ghost btn-sm px-1.5 -mr-1 -mt-1" aria-label={t('tour.skip')} title={t('tour.skip')}><X size={16} /></button>
         </div>
         <p className="mt-3 text-[14px] leading-relaxed text-ink-soft whitespace-pre-line">{t(`tour.${step.key}.body` as any)}</p>
+        {step.image && !rect && (
+          <figure className="mt-3">
+            <a href={step.image} target="_blank" rel="noreferrer" title={t('tour.enlarge')} className="block cursor-zoom-in">
+              <img src={step.image} alt={t(`tour.${step.key}.alt` as any)} className="w-full rounded-lg border-2 border-ink/80 bg-paper"
+                loading="eager" decoding="async" />
+            </a>
+            <figcaption className="mt-1 text-[11.5px] text-ink-muted">{t((step.caption ?? 'tour.example') as any)}</figcaption>
+          </figure>
+        )}
+        {/* progress: a bar that takes the room left (dots, one per step, no longer fit next to the buttons) */}
         <div className="mt-4 flex items-center gap-2">
-          <div className="flex gap-1 mr-auto" aria-hidden>
-            {Array.from({ length: total }, (_, i) => <span key={i} className={`h-1.5 rounded-full ${i === n ? 'w-5 bg-ink' : i < n ? 'w-1.5 bg-ink/50' : 'w-1.5 bg-line-strong'}`} />)}
+          <div className="flex-1 min-w-0 h-1.5 rounded-full bg-line-strong/60 overflow-hidden mr-1" aria-hidden>
+            <div className="h-full rounded-full bg-ink transition-all duration-300" style={{ width: `${((n + 1) / total) * 100}%` }} />
           </div>
-          {n > 0 && <button className="btn-ghost btn-sm" onClick={onBack}>{t('tour.back')}</button>}
-          {n === 0 && !last && <button className="btn-ghost btn-sm" onClick={onSkip}>{t('tour.skip')}</button>}
-          <button className="btn-primary btn-sm" onClick={onNext} autoFocus>{last ? t('tour.finish') : t('tour.next')}</button>
+          {n > 0 && <button className="btn-ghost btn-sm shrink-0" onClick={onBack}>{t('tour.back')}</button>}
+          {n === 0 && !last && <button className="btn-ghost btn-sm shrink-0" onClick={onSkip}>{t('tour.skip')}</button>}
+          <button ref={nextBtn} className="btn-primary btn-sm shrink-0" onClick={onNext} autoFocus>{last ? t('tour.finish') : t('tour.next')}</button>
         </div>
       </div>
     </div>

@@ -7,7 +7,7 @@ from sqlalchemy import text
 
 from app.config import settings
 from app.database import AsyncSessionLocal
-from app.routers import auth, tasks, sessions, admin, ops, users, sso, profiles, diagrams, ai_keys, subjects, logs
+from app.routers import auth, tasks, sessions, admin, ops, users, sso, profiles, diagrams, ai_keys, subjects, logs, submissions, focus, verifications
 from app.services import ai_config, observability
 from app.services.agent_service import AIUnavailable
 
@@ -24,6 +24,14 @@ async def lifespan(_: FastAPI):
     gone = await observability.prune(settings.LOG_RETENTION_DAYS)
     if gone:
         observability.log_event("old logs pruned", events=gone, days=settings.LOG_RETENTION_DAYS)
+    try:   # personal data is not kept longer than needed: undecided documents after 30 days, old e-mail links
+        async with AsyncSessionLocal() as db:
+            await db.execute(text("UPDATE verification_requests SET document = NULL WHERE document IS NOT NULL "
+                                  "AND created_at < now() - interval '30 days'"))
+            await db.execute(text("DELETE FROM auth_codes WHERE expires_at < now() - interval '7 days'"))   # old links
+            await db.commit()
+    except Exception:
+        observability.log.exception("could not prune old verification data")
     yield
 
 
@@ -51,6 +59,9 @@ app.include_router(diagrams.router)
 app.include_router(ai_keys.router)
 app.include_router(subjects.router)
 app.include_router(logs.router)
+app.include_router(submissions.router)
+app.include_router(focus.router)
+app.include_router(verifications.router)
 
 
 @app.exception_handler(AIUnavailable)

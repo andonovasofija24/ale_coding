@@ -33,7 +33,12 @@ SUBJECTS = [
     ("ISSOK", "Имплементација на системи со слободен и отворен код", "Implementation of Free and Open Source Systems", None,
      ["php", "web", "postgresql"], "unlock", "#40C057"),
     ("MPP", "Мобилни платформи и програмирање", "Mobile Platforms and Programming", None, ["kotlin", "java"], "smartphone", "#12B886"),
+    # elective, 3rd year summer semester: Dart and Flutter
+    ("MIS", "Мобилни информациски системи", "Mobile Information Systems", 6, ["flutter", "dart"], "tablet-smartphone", "#02569B"),
 ]
+
+# Electives that still have a recommended semester (the others: semester None = elective).
+ELECTIVE = {"MIS"}
 
 # The subject an existing task without one goes to, by its language.
 DEFAULT_FOR = {
@@ -42,7 +47,7 @@ DEFAULT_FOR = {
     "sql": "BP", "postgresql": "BP", "er": "BP", "relational": "BP",
     "web": "ONVD", "javascript": "IPNKS", "typescript": "IPNKS",
     "prolog": "PP", "lisp": "PP", "component": "OOAID", "package": "OOAID", "deployment": "OOAID",
-    "csharp": "IT", "php": "ISSOK", "kotlin": "MPP",
+    "csharp": "IT", "php": "ISSOK", "kotlin": "MPP", "dart": "MIS", "flutter": "MIS",
 }
 
 
@@ -67,7 +72,6 @@ EXTRAS = {
     "F23L3W060": (None, "System Administration", ["bash", "git", "dockerfile"], "terminal", "#343A40"),
     "F23L3S062": (None, "Virtualization", ["dockerfile", "yaml", "bash"], "container", "#0B7285"),
     "F23L3W068": (None, "Cloud Computing", ["terraform", "yaml", "dockerfile"], "cloud", "#1971C2"),
-    "F23L3W021": (None, "Team Project", ["git", "yaml", "dockerfile"], "git-branch", "#C2255C"),
     "F23L1W007": (None, "Introduction to Computer Science", ["python"], "book-open", "#2747C9"),
     "F23L2W201": (None, "Applied Algorithms and Data Structures", ["python", "cpp", "java"], "git-fork", "#0CA678"),
     "F23L2S097": (None, "Algorithm Design", ["python", "cpp"], "git-fork", "#0CA678"),

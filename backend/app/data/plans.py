@@ -3,6 +3,21 @@ subject that has no plan yet; after that the subject's teachers edit it in its "
 overwrites their changes). Keys are subject codes; each week is (title, topics — one per line)."""
 
 PLANS: dict[str, list[tuple[str, str]]] = {
+    # Мобилни информациски системи (Dart, Flutter)
+    "MIS": [
+        ("Вовед во Dart", "променливи, var / final / const\nосновни типови и null safety\nфункции, именувани и опционални параметри"),
+        ("Колекции и функционално", "List, Set, Map\nmap, where, fold\nламбда функции"),
+        ("Класи во Dart", "класи и конструктори\nнаследување, апстрактни класи, mixin\nextension методи"),
+        ("Асинхроно програмирање", "Future, async и await\nStream\nобработка на грешки"),
+        ("Вовед во Flutter", "сè е виџет\nStatelessWidget\nMaterialApp и Scaffold"),
+        ("Распоред", "Row, Column, Stack\nContainer, Padding, Expanded\nListView и GridView"),
+        ("Состојба", "StatefulWidget и setState\nживотен циклус на State\nподигнување на состојбата"),
+        ("Внес од корисник", "TextField и TextEditingController\nForm и валидација\nкопчиња и gestures"),
+        ("Навигација", "Navigator push / pop\nименувани рути\nпренос на податоци меѓу екрани"),
+        ("Управување со состојба", "InheritedWidget\nProvider / ChangeNotifier\nодвојување логика од приказ"),
+        ("Податоци и мрежа", "JSON и модели\nHTTP барања\nлокално чување податоци"),
+        ("Тестирање и објавување", "unit и widget тестови\nтеми и прилагодлив изглед\nподготовка за објавување"),
+    ],
     # Структурно програмирање (C)
     "SP": [
         ("Вовед во C", "структура на програма\nпроменливи и основни типови\nprintf и scanf"),

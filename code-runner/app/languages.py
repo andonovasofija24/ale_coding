@@ -29,6 +29,9 @@ Per language:
     Bash     : student code (functions), then the test commands appended below it
     C#       : like Java: only methods -> inside the tester class; classes -> top-level; `using`s collected
     Kotlin   : student code + `fun main() { <test> }`
+    Dart     : student code + `Future<void> main() async { <test> }` (dart:async/collection/convert/io/math imported)
+    Flutter  : the student's widgets in lib/solution.dart; the test is the body of
+               `testWidgets('ALE', (tester) async { <test> })`; what it print()s is compared (app/flutter_exec.py)
     Prolog   : the test is a goal that runs after the student's clauses are loaded (SWI-Prolog)
     Lisp     : the test forms run after the student's definitions (SBCL, Common Lisp)
     Git / Dockerfile / YAML / Terraform: see app/devops.py
@@ -43,6 +46,7 @@ import os
 import re
 import secrets
 import shutil
+import threading
 from dataclasses import dataclass
 from typing import Callable
 
@@ -66,6 +70,8 @@ class Build:
     compile_timeout: int | None = None                 # seconds; None = the default (30)
     before: Callable[[], None] | None = None           # runs (as the runner, not the student) before the test
     after: Callable[[], None] | None = None            # ... and after it, even if it failed
+    run_timeout: int | None = None                     # seconds per test; None = the default (runner.RUN_TIMEOUT)
+    run_limits: object | None = None                   # sandbox.Limits for running; None = RUN / JVM_RUN limits
 
 
 def _write(path: str, text: str) -> None:
@@ -340,6 +346,11 @@ def build_postgresql(student_code: str, tc: TestCasePayload, tmp: str) -> Build:
              # per-session limits (also set on the role); the database is force-dropped after the test anyway
              "PGOPTIONS": "-c statement_timeout=4000 -c lock_timeout=2000 -c idle_in_transaction_session_timeout=5000"}
     b.before, b.after = before, after
+    # pg_exec.py (ours, not the student's code) talks to the sandbox database over TCP: no system-call filter for it
+    # (it blocks network sockets); the student's SQL runs inside PostgreSQL, as the student role, with its limits.
+    from dataclasses import replace
+    from app import sandbox
+    b.run_limits = replace(sandbox.RUN_LIMITS, filtered=False)
     return b
 
 
@@ -460,6 +471,137 @@ def build_kotlin(student_code: str, tc: TestCasePayload, tmp: str) -> Build:
 
 
 # ---------------------------------------------------------------------------
+# Dart (the Dart SDK that comes with Flutter): compiled to a kernel file, run on the Dart VM
+# ---------------------------------------------------------------------------
+
+FLUTTER_ROOT = os.getenv("FLUTTER_ROOT", "/opt/flutter")
+FLUTTER_APP = os.getenv("FLUTTER_APP", "/opt/flutter_app")  # project template: pubspec + resolved packages
+DART_BIN = os.path.join(FLUTTER_ROOT, "bin", "cache", "dart-sdk", "bin", "dart")
+FLUTTER_EXEC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "flutter_exec.py")
+DART_IMPORTS = "import 'dart:async';\nimport 'dart:collection';\nimport 'dart:convert';\nimport 'dart:io';\nimport 'dart:math';\n"
+_DART_ENV = {"DART_SUPPRESS_ANALYTICS": "true", "FLUTTER_SUPPRESS_ANALYTICS": "true", "CI": "true"}
+
+
+def _dart() -> str:
+    return DART_BIN if os.path.exists(DART_BIN) else (shutil.which("dart", path=os.getenv("SANDBOX_PATH")) or "dart")
+
+
+def build_dart(student_code: str, tc: TestCasePayload, tmp: str) -> Build:
+    src, dill = os.path.join(tmp, "solution.dart"), os.path.join(tmp, "solution.dill")
+    if tc.type == "code_sample":  # async main, so the test can `await` the student's Futures
+        source = f"{DART_IMPORTS}{student_code}\n\nFuture<void> main() async {{\n{tc.test_code}\n}}\n"
+    else:
+        source = student_code
+    _write(src, source)
+    dart = _dart()
+    return Build(compile=[dart, "compile", "kernel", "--verbosity=error", src, "-o", dill],
+                 run=[dart, "--old_gen_heap_size=256", dill], vm=True, env=_DART_ENV, compile_timeout=60)
+
+
+# ---------------------------------------------------------------------------
+# Flutter: widget tests (flutter test) on a copy of a ready project; see app/flutter_exec.py
+#   lib/solution.dart   = the student's code (widgets, classes, functions)
+#   test/ale_test.dart  = testWidgets('ALE', (tester) async { <test> }) — what the test print()s is compared
+# ---------------------------------------------------------------------------
+
+FLUTTER_SOLUTION_HEADER = "import 'package:flutter/material.dart';\n"
+FLUTTER_TEST_HEADER = ("import 'dart:async';\nimport 'package:flutter/material.dart';\nimport 'package:flutter/services.dart';\n"
+                       "import 'package:flutter_test/flutter_test.dart';\nimport 'package:ale_app/solution.dart';\n\n"
+                       "void main() {\n  testWidgets('ALE', (WidgetTester tester) async {\n")
+FLUTTER_RUN_TIMEOUT = int(os.getenv("FLUTTER_RUN_TIMEOUT", "150"))
+# one flutter test at a time: each takes ~1 GB of memory and both CPUs while it compiles
+_FLUTTER_GATE = threading.BoundedSemaphore(max(1, int(os.getenv("FLUTTER_PARALLEL", "1"))))
+
+
+def flutter_project(student_code: str, tmp: str, test_code: str | None, full: bool = True) -> str:
+    """Write a Flutter project into tmp (a copy of the template with the student's code). full=False: only what the
+    analyzer needs (no warm build cache). Returns the path of lib/solution.dart."""
+    for name in ("pubspec.yaml", "pubspec.lock", "analysis_options.yaml"):
+        if os.path.exists(os.path.join(FLUTTER_APP, name)):
+            shutil.copy(os.path.join(FLUTTER_APP, name), os.path.join(tmp, name))
+    shutil.copytree(os.path.join(FLUTTER_APP, ".dart_tool"), os.path.join(tmp, ".dart_tool"),
+                    ignore=None if full else shutil.ignore_patterns("flutter_build", "test_cache"))
+    if full and os.path.isdir(os.path.join(FLUTTER_APP, "build")):  # warm compiler cache: much faster first test
+        shutil.copytree(os.path.join(FLUTTER_APP, "build"), os.path.join(tmp, "build"))
+    os.makedirs(os.path.join(tmp, "lib"), exist_ok=True)
+    os.makedirs(os.path.join(tmp, "test"), exist_ok=True)
+    header = "" if re.search(r"package:flutter/material\.dart", student_code) else FLUTTER_SOLUTION_HEADER
+    solution = os.path.join(tmp, "lib", "solution.dart")
+    _write(solution, header + student_code + "\n")
+    if test_code is not None:
+        _write(os.path.join(tmp, "test", "ale_test.dart"), f"{FLUTTER_TEST_HEADER}{test_code}\n  }});\n}}\n")
+    # the slot user (owner of tmp) must be able to write the build cache and .dart_tool
+    st = os.stat(tmp)
+    if os.geteuid() == 0 and st.st_uid != 0:
+        for root, dirs, files in os.walk(tmp):
+            for n in dirs + files:
+                os.lchown(os.path.join(root, n), st.st_uid, st.st_gid)
+    return solution
+
+
+# `flutter test` cannot run under the system-call filter (it needs localhost sockets), so the student's code may
+# only import libraries that cannot reach the network, files or other processes.
+FLUTTER_ALLOWED_IMPORT = re.compile(
+    r"(dart:(async|collection|convert|math|typed_data|ui)|package:(flutter|collection|meta|vector_math)/[\w/]+\.dart"
+    r"|package:ale_app/[\w/]+\.dart)")
+_DIRECTIVE = re.compile(r"(?m)^\s*(import|export|part)\b\s*(.*)")
+
+
+def flutter_bad_import(code: str) -> str | None:
+    """The first import / export / part directive of the student's code that is not allowed, or None."""
+    code = re.sub(r"/\*.*?\*/", " ", code, flags=re.S)
+    code = re.sub(r"//[^\n]*", "", code)
+    for m in _DIRECTIVE.finditer(code):
+        rest = m.group(2)
+        if m.group(1) == "part" and rest.startswith("of"):
+            return m.group(0).strip()
+        uri = re.match(r"""\s*(['"])([^'"$]*)\1\s*(;|as\b|show\b|hide\b|deferred\b)""", rest)
+        if not uri or not FLUTTER_ALLOWED_IMPORT.fullmatch(uri.group(2)):
+            return m.group(0).strip()
+    return None
+
+
+def build_flutter(student_code: str, tc: TestCasePayload, tmp: str) -> Build:
+    if tc.type != "code_sample":
+        msg = "Flutter tasks are tested with widget tests: use the 'function / class' task type, not stdin/stdout."
+        return Build(compile=["sh", "-c", f"echo \"{msg}\" >&2; exit 1"], run=["true"])
+    bad = flutter_bad_import(student_code)
+    if bad:
+        _write(os.path.join(tmp, "why.txt"),
+               f"This import is not allowed here: {bad[:200]}\nAllowed: dart:async, dart:collection, dart:convert, "
+               "dart:math, dart:typed_data and package:flutter/...\n")
+        return Build(compile=["sh", "-c", "cat why.txt >&2; exit 1"], run=["true"])
+    header = "" if re.search(r"package:flutter/material\.dart", student_code) else FLUTTER_SOLUTION_HEADER
+    env = {**_DART_ENV, "FLUTTER_ROOT": FLUTTER_ROOT,
+           "ALE_TEST_HEADER_LINES": str(FLUTTER_TEST_HEADER.count("\n")),
+           "ALE_SOLUTION_HEADER_LINES": str(header.count("\n"))}
+
+    def before() -> None:
+        # The project (with its ~100 MB build cache) is written only when its turn comes, and removed right after.
+        if not _FLUTTER_GATE.acquire(timeout=300):
+            raise RuntimeError("too many Flutter tests are running, try again in a minute")
+        try:
+            flutter_project(student_code, tmp, tc.test_code)
+        except Exception:
+            _FLUTTER_GATE.release()
+            raise
+
+    def after() -> None:
+        for name in ("build", ".dart_tool"):
+            shutil.rmtree(os.path.join(tmp, name), ignore_errors=True)
+        _FLUTTER_GATE.release()
+
+    from app import sandbox  # (sandbox imports nothing from here)
+    return Build(run=["python3", "-I", "-B", FLUTTER_EXEC, tmp], vm=True, self_reported_errors=True, env=env,
+                 run_timeout=FLUTTER_RUN_TIMEOUT, run_limits=sandbox.FLUTTER_LIMITS, before=before, after=after)
+
+
+def flutter_available() -> bool:
+    return (os.path.exists(os.path.join(FLUTTER_ROOT, "bin", "cache", "flutter_tools.snapshot"))
+            and os.path.exists(DART_BIN) and os.path.isdir(os.path.join(FLUTTER_APP, ".dart_tool")))
+
+
+# ---------------------------------------------------------------------------
 # Prolog (SWI-Prolog)
 # ---------------------------------------------------------------------------
 
@@ -526,6 +668,8 @@ LANGUAGES: dict[str, Callable[[str, TestCasePayload, str], Build]] = {
     "bash": build_bash,
     "csharp": build_csharp,
     "kotlin": build_kotlin,
+    "dart": build_dart,
+    "flutter": build_flutter,
     "prolog": build_prolog,
     "lisp": build_lisp,
     "asm": build_asm,
@@ -545,6 +689,8 @@ _REQUIRES: dict[str, Callable[[], bool]] = {
     "bash": lambda: bool(shutil.which("bash", path=os.getenv("SANDBOX_PATH"))),
     "csharp": lambda: bool(glob.glob(os.path.join(DOTNET_ROOT, "sdk/*/Roslyn/bincore/csc.dll"))),
     "kotlin": lambda: bool(shutil.which("kotlinc", path=os.getenv("SANDBOX_PATH"))),
+    "dart": lambda: os.path.exists(DART_BIN) or bool(shutil.which("dart", path=os.getenv("SANDBOX_PATH"))),
+    "flutter": lambda: flutter_available(),
     "prolog": lambda: bool(shutil.which("swipl", path=os.getenv("SANDBOX_PATH"))),
     "lisp": lambda: bool(shutil.which("sbcl", path=os.getenv("SANDBOX_PATH"))),
     "asm": lambda: bool(shutil.which("nasm", path=os.getenv("SANDBOX_PATH"))),

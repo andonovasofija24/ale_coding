@@ -6,7 +6,7 @@ from typing import Literal
 from pydantic import BaseModel, Field, field_validator
 
 LANGUAGES = ("cpp", "c", "java", "python", "javascript", "sql", "postgresql", "typescript", "php", "bash",
-             "csharp", "kotlin", "prolog", "lisp", "asm", "web", "uml", "er", "usecase", "state", "activity", "component", "package", "deployment", "relational", "sequence",
+             "csharp", "kotlin", "dart", "flutter", "prolog", "lisp", "asm", "web", "uml", "er", "usecase", "state", "activity", "component", "package", "deployment", "relational", "sequence",
              "git", "dockerfile", "yaml", "terraform")  # DevOps (the code runner's app/devops.py)
 
 
@@ -78,6 +78,8 @@ class TaskCreate(BaseModel):
     kind: Literal["code"] = "code"   # every task is solved in the editor with automatic tests
     content_lang: Literal["mk", "en"] = "en"
     translations: dict[str, TranslationIn] = Field(default_factory=dict)
+    # existing tasks with the same title/text that are deleted so this one takes their place (else a duplicate is refused)
+    replace_ids: list[uuid.UUID] = Field(default_factory=list, max_length=50)
 
     _lang = field_validator("language")(_check_language)
     _tr = field_validator("translations")(_check_translations)
@@ -96,9 +98,35 @@ class TaskUpdate(BaseModel):
     kind: Optional[Literal["code"]] = None
     content_lang: Optional[Literal["mk", "en"]] = None
     translations: Optional[dict[str, TranslationIn]] = None
+    replace_ids: list[uuid.UUID] = Field(default_factory=list, max_length=50)   # as in TaskCreate
 
     _lang = field_validator("language")(_check_language)
     _tr = field_validator("translations")(_check_translations)
+
+
+class DuplicateCheckIn(BaseModel):
+    """The task as it is in the form: which tasks in the bank have the same title or text."""
+    title: str = Field("", max_length=500)
+    description: str = Field("", max_length=50_000)
+    translations: dict[str, TranslationIn] = Field(default_factory=dict)
+    exclude_id: Optional[uuid.UUID] = None   # the task being edited
+
+
+class TaskIdsIn(BaseModel):
+    """Several tasks of the bank chosen at once (to see what deleting them removes, or to delete them)."""
+    ids: list[uuid.UUID] = Field(min_length=1, max_length=500)
+
+
+class DuplicateOut(BaseModel):
+    id: uuid.UUID
+    title: str
+    reason: Literal["title", "text"]
+    language: str = ""
+    subject_id: Optional[uuid.UUID] = None
+    week: Optional[int] = None
+    created_at: Optional[datetime] = None
+    origin: str = "created"
+    can_delete: bool = False   # the reader may delete it (to put the new task in its place)
 
 
 class SuggestTestsIn(BaseModel):
@@ -143,6 +171,8 @@ class TaskOut(BaseModel):
 class TaskAdminOut(TaskOut):
     model_solution: str
     is_public: bool = True
+    origin: str = "created"        # created / imported / builtin
+    replaced: list[dict] = []      # the duplicates this task replaced: [{"title", "created_at", "origin", "replaced_at"}]
     test_cases: list[TestCaseOut] = []
     content_lang: str = "en"
     translations: dict = {}
@@ -159,6 +189,12 @@ class TaskListItem(BaseModel):
     subject_id: Optional[uuid.UUID] = None
     week: Optional[int] = None
     created_at: datetime
+    origin: str = "created"        # created / imported / builtin
+    replaced: list[dict] = []      # the duplicates this task replaced
+    can_edit: bool = False         # the reader may change it (the admin, its author, a teacher of its subject)
+    # a draft (not posted to students) that is not finished yet: what it still lacks — "text" (no description),
+    # "solution" (no model solution), "tests" (no tests), "viz" (examples without their visualizations)
+    missing: list[str] = []
 
     model_config = {"from_attributes": True}
 
@@ -330,7 +366,9 @@ class ImportQuestionPreview(BaseModel):
     coderunner_type: str
     test_cases: list[TestCaseCreate]
     warnings: list[str] = []
-    duplicate: bool = False
+    duplicate: bool = False                        # same title/text as a task in the bank or earlier in the file
+    duplicates: list[DuplicateOut] = []            # the tasks in the bank it duplicates
+    duplicate_of: Optional[int] = None             # the index of an earlier question in the same file it duplicates
 
 
 class ImportSkipped(BaseModel):

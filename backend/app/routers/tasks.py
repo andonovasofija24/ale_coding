@@ -165,6 +165,8 @@ async def visualize_test_case(
     tc, task = row
     observability.set_context(task_id=task.id)
     frames = await visualization.stored(db, task, tc, lang)
+    if frames is not None and current_user.role == "student":   # with the solution, the teacher sees it was used
+        await observability.activity("viz_view", test_case=str(tc.id))
     if frames is None:   # not made yet: only the task's teacher makes it (on their chosen key), then it is stored
         if not await access.may_edit_task(db, current_user, task):
             raise HTTPException(status_code=404, detail="viz.notReady")

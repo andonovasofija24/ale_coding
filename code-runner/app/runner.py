@@ -77,8 +77,9 @@ def run_all(student_code: str, test_cases: list[TestCasePayload], language: str 
 
 
 def _run_one(tc: TestCasePayload, slot: "sandbox.Slot", d: str, b: Build) -> TestResult:
-    p = sandbox.run(b.run, slot=slot, cwd=d, stdin=tc.stdin, timeout=RUN_TIMEOUT,
-                    limits=sandbox.JVM_RUN_LIMITS if b.vm else sandbox.RUN_LIMITS, env_extra=b.env)
+    limits = b.run_limits or (sandbox.JVM_RUN_LIMITS if b.vm else sandbox.RUN_LIMITS)
+    p = sandbox.run(b.run, slot=slot, cwd=d, stdin=tc.stdin, timeout=b.run_timeout or RUN_TIMEOUT,
+                    limits=limits, env_extra=b.env)
     if p.timed_out:
         return _fail(tc, "TIME LIMIT EXCEEDED", p.stdout)
     if p.output_limit:

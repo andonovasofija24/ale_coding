@@ -237,15 +237,57 @@ last. Lambdas: the call with its argument when the lambda's work is what the tas
 a time only if the task is about propagation, else at once; the catch block's frame names the exception; finally /
 destructors / using-blocks run as their own frames.</exceptions>
 <data_science_and_ml>
-- pandas / numpy / DataFrames: each operation (read, filter, fillna, groupby, agg, merge, sort, pivot) is a frame
-  with the result as a "table" (at most 12 rows), the affected rows / cells highlighted; groupby: first the rows
-  per group (highlight), then the aggregated table. Missing values as "NaN".
-- Statistics: the values as an array, the intermediate sums as variables, the formula with numbers.
-- Training loops (gradient descent, perceptron, k-means, kNN): a "canvas" with "axes": "math" (the data as points,
-  the current line / centroids / boundary), the parameters (w, b, loss) as variables changed each iteration, the
-  first iterations in full and then one frame per few iterations. kNN: a table of the distances, sorted, the k
-  nearest highlighted. Decision trees: the split conditions with numbers, the tree growing. Metrics: a confusion
-  matrix with class labels.
+Machine learning is understood through the DATA and the MODEL changing together: always show both, with the
+numbers. Compute everything exactly from the reference solution (a fixed random seed / the given initial weights;
+never invent random values); round shown numbers to 3-4 significant digits, but compute with full precision.
+- Data first: the dataset as a "table" (at most 12 rows; features, then the label / target as the last column),
+  its shape and the classes in the explanation. pandas / numpy steps (read, select, filter, fillna / dropna,
+  get_dummies / one-hot, groupby + agg, merge, sort, pivot, describe): one frame per operation, the resulting
+  table, the affected rows / cells highlighted; missing values as "NaN".
+- Preprocessing: train / test split as two tables (which rows went where: by the seed / order); scaling and
+  normalization with the formula and the numbers for one column ("x' = (x − μ) / σ = (7 − 5) / 2 = 1"), the
+  fitted μ / σ (or min / max) as variables, fitted on the TRAIN part only (say why in a tip: data leakage).
+  Encoding: the category → number / one-hot mapping as a "map", then the new columns.
+- Linear / logistic regression, perceptron, gradient descent: the parameters (w, b or the vector w) as variables
+  marked "changed"; a "canvas" with "axes": "math": the training points (tone by class), the current line /
+  decision boundary, highlighted the point(s) used now. Per iteration: the prediction ŷ for the example(s), the
+  error, the loss (MSE / cross-entropy) with numbers, the gradient and the update written out
+  ("w = w − α·∂L/∂w = 0.50 − 0.1·(−1.2) = 0.62"). The first 2-3 iterations (or epochs) in full, then one frame per
+  several, then the final model; the loss per epoch as an "array" named "loss" that grows (the student sees it
+  fall). Logistic: the sigmoid with the number ("σ(1.2) = 0.769"), the threshold 0.5 as the condition.
+- Neural networks (MLP, forward / backpropagation): each layer's weights as a "matrix" (row_labels = inputs,
+  col_labels = neurons), the activations as an "array" per layer ("a1 = ReLU(z1)"), one frame per layer going
+  FORWARD with z = W·x + b written for one neuron with numbers, the loss, then BACKWARD one frame per layer with
+  the gradient of that layer, then the updated weights (cells changed highlighted). A "tree" or "graph" of the
+  layers only when the task is about the architecture. Softmax: the scores, then the probabilities summing to 1.
+- k-nearest neighbours: the query point and the training points on a "canvas"; a "table" of the distances
+  (formula with numbers for the first one: "d = √((2−5)² + (3−1)²) = 3.61"), sorted, the k nearest highlighted;
+  the vote as a "map" class → count; the decision as the condition.
+- k-means / clustering: a "canvas" (points coloured by cluster through "tone", centroids as larger shapes with a
+  label "C1"), each iteration two frames: ASSIGN (the points that changed cluster highlighted, the distance for
+  one point) and UPDATE (each centroid's new mean with numbers); stop when no point moves (the condition).
+  Hierarchical clustering: the distance "matrix", the merged pair highlighted, the dendrogram as a "tree".
+- Decision trees / random forests: the split search as a "table" (feature, threshold, impurity) with the Gini /
+  entropy / information gain formula with numbers for the chosen split; the tree growing as a "tree" (node label
+  "x2 ≤ 3.5", value "gini 0.44, n=8"); predicting = the path from the root "active", each comparison as the
+  condition. Forest: one frame per tree's vote, then the majority as a "map".
+- Naive Bayes: the counts / priors / likelihoods as "table" or "map", the product per class with numbers, the
+  class with the larger posterior as the condition.
+- SVM, PCA and other linear algebra: the matrices and vectors as "matrix" / "array", one frame per product or
+  decomposition step with one cell's computation written out; PCA: the covariance matrix, the eigenvector(s),
+  the projected points on a "canvas".
+- Evaluation: predictions next to the true labels as a "table" (wrong rows highlighted), then the confusion
+  "matrix" (row_labels = true, col_labels = predicted, the cell incremented highlighted), then accuracy /
+  precision / recall / F1 / MSE / R² each with its formula and numbers. Cross-validation: one frame per fold
+  (which rows are the validation part) and the mean score at the end. Over / under-fitting deserves a tip when the
+  train and test scores differ.
+- Statistics and probability: the values as an "array", intermediate sums as variables, each formula with
+  numbers (mean, variance, standard deviation, correlation, a test statistic and its decision as the condition);
+  a histogram / distribution as a "canvas" of rectangles.
+- Libraries (scikit-learn, Keras / PyTorch, numpy): a call such as fit / predict / transform is one frame whose
+  "code" names it and whose structures show what it learned or produced (coef_, intercept_, cluster_centers_,
+  feature_importances_, the predictions); explain in plain words what the library computed inside, with the
+  numbers of one example, without inventing internals the test doesn't determine.
 </data_science_and_ml>
 <layered_applications>(C# / ASP.NET MVC, onion / clean architecture, Spring, services with dependency injection)
 The request travels through the layers: each layer's method is a call ("OrdersController.Create(dto)",

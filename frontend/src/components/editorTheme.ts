@@ -1,4 +1,5 @@
 import type { BeforeMount } from '@monaco-editor/react'
+import { installAutoIndent } from '../lib/autoIndent'
 
 const MARKERS: Record<string, { soft: string; select: string; inactive: string }> = {
   cpp: { soft: '#FFF4C2', select: '#FFE58A', inactive: '#FFF0B3' },
@@ -13,6 +14,8 @@ const MARKERS: Record<string, { soft: string; select: string; inactive: string }
   bash: { soft: '#F8F9FA', select: '#E9ECEE', inactive: '#F1F3F5' },
   csharp: { soft: '#FBF1FE', select: '#F3D1FB', inactive: '#F8E2FD' },
   kotlin: { soft: '#FFEEEE', select: '#FFC9C9', inactive: '#FFDDDD' },
+  dart: { soft: '#E7F8FB', select: '#B6EAF4', inactive: '#D2F2F8' },
+  flutter: { soft: '#E8F3FF', select: '#BBDDFF', inactive: '#D6EAFF' },
   prolog: { soft: '#F6FCEC', select: '#E3F6C1', inactive: '#EDF9D8' },
   lisp: { soft: '#FAF7F2', select: '#EDE4D6', inactive: '#F4EEE6' },
   asm: { soft: '#F1F3F6', select: '#D1D8E2', inactive: '#E2E7ED' },
@@ -31,6 +34,7 @@ export function editorTheme(lang: string): string {
  * language's marker colour ("you are here").
  */
 export const defineAleTheme: BeforeMount = (monaco) => {
+  installAutoIndent(monaco)   // every editor gets the language's automatic indentation
   for (const [lang, m] of Object.entries(MARKERS)) defineOne(monaco, `ale-${lang}`, m)
   defineOne(monaco, 'ale', MARKERS.cpp) // backwards-compatible name
 }

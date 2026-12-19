@@ -4,6 +4,8 @@ import { adminApi } from '../services/api'
 import { useLanguage } from '../i18n/LanguageContext'
 import { langClass, langInfo, LANG_ORDER } from '../lib/languages'
 import AIKeyChoice from './AIKeyChoice'
+import { Problem, ProblemPanel, useProblems } from './Problem'
+import { dialogOpen, isTyping } from '../lib/keys'
 
 export interface TaskDraft {
   title: string; description: string; starter_code: string; model_solution: string
@@ -39,7 +41,9 @@ interface Props {
   diagram: boolean
   initialStep?: 1 | 2 | 3            // e.g. back on the edit page to go on visualizing
   finish?: ReactNode                  // the phases and draft / publish, under every step
-  formError?: string                  // the form's last error (e.g. the tests couldn't be suggested): shown here too
+  problem: Problem | null             // the form's last problem (any step): told here, as a panel
+  onProblemClose: () => void
+  onProblem: (p: Problem) => void
 }
 
 const IDEAS: Record<'mk' | 'en', string[]> = {
@@ -73,8 +77,18 @@ const VIZ_IDEAS: Record<'mk' | 'en', string[]> = {
  *  3. the visualization — what it should show and stress; made by itself when the task is published.
  *  Nothing here counts in anyone's daily AI allowance; the key is the teacher's choice (their own or the platform's). */
 export default function AIStudio(p: Props) {
-  const { t, lang, tError } = useLanguage()
+  const { t, lang } = useLanguage()
   const [step, setStep] = useState<Step>(p.initialStep ?? (p.hasSolution ? 2 : 1))
+  // ← / → move between the three steps (not while typing in a field or the code editor, nor under a dialog)
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || isTyping(e) || dialogOpen() || e.altKey || e.ctrlKey || e.metaKey) return
+      if (e.key === 'ArrowRight') { e.preventDefault(); setStep((s) => (s < 3 ? ((s + 1) as Step) : s)) }
+      if (e.key === 'ArrowLeft') { e.preventDefault(); setStep((s) => (s > 1 ? ((s - 1) as Step) : s)) }
+    }
+    window.addEventListener('keydown', key)
+    return () => window.removeEventListener('keydown', key)
+  }, [])
   const [instructions, setInstructions] = useState('')
   const [level, setLevel] = useState<'easy' | 'medium' | 'hard'>('medium')
   const info = langInfo(p.language)
@@ -84,7 +98,7 @@ export default function AIStudio(p: Props) {
   const [translate, setTranslate] = useState(true)
   const [busy, setBusy] = useState(false)
   const [phase, setPhase] = useState(0)
-  const [error, setError] = useState('')
+  const { describe } = useProblems()
   const [done, setDone] = useState<string | null>(null)
   const [testWish, setTestWish] = useState('')
   const [count, setCount] = useState(5)
@@ -101,7 +115,7 @@ export default function AIStudio(p: Props) {
 
   const write = async () => {
     if (p.hasContent && !confirm(t('studio.overwrite'))) return
-    setBusy(true); setError(''); setDone(null)
+    setBusy(true); p.onProblemClose(); setDone(null)
     try {
       const d = await adminApi.aiDraft({
         instructions, language: p.language, level, style: styleFixed ? '' : style,
@@ -110,7 +124,7 @@ export default function AIStudio(p: Props) {
       p.onDraft(d)
       setDone(d.title)
     } catch (e: any) {
-      setError(tError(e.response?.data?.detail, 'studio.failed'))
+      p.onProblem(describe(e, 'write', write))
     } finally { setBusy(false) }
   }
   const jump = (id: string) => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
@@ -238,7 +252,6 @@ export default function AIStudio(p: Props) {
                   {[0, 1, 2, 3].map((i) => <span key={i} className={`h-1.5 w-6 rounded-full ${i <= phase ? 'bg-cobalt' : 'bg-line'}`} />)}
                 </span>
               )}
-              {error && <p role="alert" className="text-[13px] text-bad">{error}</p>}
               {done && !busy && (
                 <div role="status" className="flex flex-wrap items-center gap-2 rounded-lg bg-ok/10 border border-ok/40 px-3 py-2 text-[13px]">
                   <Check size={15} className="text-ok" /> {t('studio.done', { title: done })}
@@ -277,7 +290,6 @@ export default function AIStudio(p: Props) {
               </div>
               {p.diagram && <p className="mt-2 text-[12.5px] text-ink-muted">{t('studio.diagramTests')}</p>}
               {!testWish.trim() && !p.diagram && <p id="studio-tests-need" className="mt-2 text-[12px] text-ink-muted">{t('studio.testsNeedWish')}</p>}
-              {p.formError && !p.suggesting && <p role="alert" className="mt-3 text-[13px] text-bad bg-bad-soft rounded-lg px-3 py-2">{p.formError}</p>}
               {p.testItems.length > 0 && (
                 <div className="mt-5">
                   <p className="field-label">{t('studio.testsList')}</p>
@@ -329,6 +341,9 @@ export default function AIStudio(p: Props) {
         )}
       </div>
 
+      {p.problem && (
+        <div className="px-5 sm:px-6 pb-5"><ProblemPanel id="form-problem" problem={p.problem} onClose={p.onProblemClose} /></div>
+      )}
       {p.finish}
       <div className="border-t-2 border-line bg-paper/60 px-5 sm:px-6 py-3">
         <AIKeyChoice compact />

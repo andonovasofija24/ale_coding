@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { BookOpen, Camera, ExternalLink, IdCard, KeyRound, Loader2, Pencil, Save, Trash2 } from 'lucide-react'
-import { IconTile, SectionTitle } from '../components/EmptyState'
+import { SectionTitle } from '../components/EmptyState'
 import { profileApi, subjectsApi } from '../services/api'
 import { useAuth } from '../contexts/AuthContext'
 import { useLanguage } from '../i18n/LanguageContext'
@@ -16,6 +16,9 @@ import { squareJpeg, TITLES_EN, TITLES_MK } from '../lib/avatar'
 import { ChooseSubjects } from './HomePage'
 import PasswordStrength from '../components/PasswordStrength'
 import { problems } from '../lib/password'
+import RecoveryFields, { recoveryOk } from '../components/RecoveryFields'
+import SubjectPicker from '../components/SubjectPicker'
+import { authApi } from '../services/api'
 
 /** My profile: picture, name, year of study (students) or title and subjects (teachers), who may see my e-mail,
  *  my own AI key, password. */
@@ -139,9 +142,12 @@ export default function ProfilePage() {
       </form>
 
       {form.role === 'teacher' && <MySubjects subjects={form.subjects ?? []} />}
+      {form.role === 'student' && <StudentSubjects year={(form as any).study_year ?? null} />}
 
       <OwnAIKeyCard />
 
+      {form.auth_provider === 'password' && form.role !== 'admin' && <RecoveryCard current={(form as any).recovery_question ?? ''} />}
+      <VerificationLine />
       {form.auth_provider === 'password' ? <PasswordCard email={form.email ?? ''} name={form.name} admin={form.role === 'admin'} /> : (
         <p className="mt-5 text-[13px] text-ink-muted">{t('profile.microsoftAccount')}</p>
       )}
@@ -177,6 +183,91 @@ function MySubjects({ subjects }: { subjects: { id: string; name: string; code: 
       )}
       {open && all && <ChooseSubjects subjects={all.subjects} onClose={() => { setOpen(false); qc.invalidateQueries({ queryKey: ['profile'] }) }} />}
     </section>
+  )
+}
+
+/** A student's subjects (FocusLab sessions; shown first on the home page). */
+function StudentSubjects({ year }: { year: number | null }) {
+  const { user } = useAuth()
+  if (user?.category !== 'finki_student') return null
+  return <StudentSubjectsCard year={year} />
+}
+
+function StudentSubjectsCard({ year }: { year: number | null }) {
+  const { t } = useLanguage()
+  const qc = useQueryClient()
+  const { data: cat } = useQuery({ queryKey: ['signup-subjects'], queryFn: authApi.subjects })
+  const { data: mine } = useQuery({ queryKey: ['my-subjects'], queryFn: subjectsApi.mine })
+  const [ids, setIds] = useState<string[] | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
+  const value = ids ?? mine?.subject_ids ?? []
+  const save = async () => {
+    if (!value.length) { setMsg({ ok: false, text: t('err.auth.subjectsNeeded' as any) }); return }
+    setBusy(true); setMsg(null)
+    try {
+      await subjectsApi.setMine(value)
+      qc.invalidateQueries({ queryKey: ['my-subjects'] }); qc.invalidateQueries({ queryKey: ['subjects'] }); qc.invalidateQueries({ queryKey: ['focus-active'] })
+      setIds(null); setMsg({ ok: true, text: t('pick.saved') })
+    } catch { setMsg({ ok: false, text: t('profile.saveFailed') }) } finally { setBusy(false) }
+  }
+  return (
+    <section className="mt-5 card p-5 sm:p-6 space-y-3">
+      <SectionTitle icon={<BookOpen size={15} />} tone="ink">{t('pick.mine')}</SectionTitle>
+      <SubjectPicker subjects={cat?.subjects ?? []} value={value} onChange={setIds} year={year} />
+      <div className="flex items-center gap-3">
+        <button type="button" className="btn-secondary" disabled={busy || ids === null} onClick={save}>{busy && <Loader2 size={15} className="animate-spin" />} {t('pick.save')}</button>
+        {msg && <p className={`text-sm ${msg.ok ? 'text-ok' : 'text-bad'}`} role="status">{msg.text}</p>}
+      </div>
+    </section>
+  )
+}
+
+/** The secret word for a forgotten password (changing it asks for the password). */
+function RecoveryCard({ current }: { current: string }) {
+  const { t, tError } = useLanguage()
+  const qc = useQueryClient()
+  const [q, setQ] = useState(current)
+  const [a, setA] = useState('')
+  const [pw, setPw] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
+  const save = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!recoveryOk(q, a)) { setMsg({ ok: false, text: t('err.auth.recoveryNeeded' as any) }); return }
+    setBusy(true); setMsg(null)
+    try {
+      await profileApi.setRecovery(q, a, pw)
+      setA(''); setPw(''); setMsg({ ok: true, text: t('rec.saved') }); qc.invalidateQueries({ queryKey: ['profile'] })
+    } catch (err: any) { setMsg({ ok: false, text: tError(err.response?.data?.detail, 'profile.saveFailed') }) } finally { setBusy(false) }
+  }
+  return (
+    <form onSubmit={save} className="mt-5 card p-5 sm:p-6 space-y-4">
+      <SectionTitle icon={<KeyRound size={15} />} tone="ink">{t('rec.card')}</SectionTitle>
+      <p className="text-[13px] text-ink-muted -mt-2">{current ? t('rec.isSet', { kind: t(`rec.q.${current}` as any) }) : t('rec.notSet')}</p>
+      <RecoveryFields question={q} onQuestion={setQ} answer={a} onAnswer={setA} idPrefix="prof-rec" />
+      {current && (
+        <div className="max-w-sm">
+          <label htmlFor="rec-pw" className="field-label">{t('profile.currentPassword')}</label>
+          <PasswordInput id="rec-pw" autoComplete="current-password" value={pw} onChange={(e) => setPw(e.target.value)} className="input" required />
+        </div>
+      )}
+      <div className="flex items-center gap-3">
+        <button type="submit" disabled={busy} className="btn-secondary">{busy && <Loader2 size={15} className="animate-spin" />} {t('rec.save')}</button>
+        {msg && <p className={`text-sm ${msg.ok ? 'text-ok' : 'text-bad'}`} role="status">{msg.text}</p>}
+      </div>
+    </form>
+  )
+}
+
+/** Where the confirmation of the account stands (FINKI / another institution), with the way to send a document. */
+function VerificationLine() {
+  const { user } = useAuth()
+  const { t } = useLanguage()
+  if (!user || user.role === 'admin') return null
+  return (
+    <p className="mt-3 text-[13px]"><Link to="/verification" className="font-semibold text-cobalt hover:underline">{t('vf.title')}</Link>
+      <span className="text-ink-muted"> · {t(`vf.state.${user.verification ?? 'verified'}` as any)}</span></p>
   )
 }
 

@@ -6,14 +6,19 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import Editor from '@monaco-editor/react'
 import Markdown from '../../components/Markdown'
 import { adminApi, subjectsApi } from '../../services/api'
-import { SubjectSummary, TestCase } from '../../types'
-import { Check, Download, Eye, MonitorPlay, PencilLine, Send, Plus, Trash2, Save, Loader2, EyeOff, Wand2, CheckCircle2, XCircle, Languages, Upload } from 'lucide-react'
+import { DuplicateTask, SubjectSummary, TestCase } from '../../types'
+import DuplicateWarning from '../../components/DuplicateWarning'
+import NotYourTask from '../../components/NotYourTask'
+import { OriginDate, ReplacedNote } from '../../components/TaskOrigin'
+import { AlertTriangle, Check, Download, Eye, MonitorPlay, PencilLine, Send, Plus, Trash2, Save, Loader2, EyeOff, Wand2, CheckCircle2, XCircle, Languages, Upload } from 'lucide-react'
 import { useLanguage } from '../../i18n/LanguageContext'
 import AppHeader from '../../components/AppHeader'
 import { WeekHint, useWeekGuess } from '../../components/WeekSuggest'
 import AIStudio, { TaskDraft } from '../../components/AIStudio'
+import { Problem, ProblemChip, useProblems } from '../../components/Problem'
 import TestVisualizer from '../../components/TestVisualizer'
 import { defineAleTheme, editorTheme } from '../../components/editorTheme'
+import { AUTO_INDENT_OPTIONS, indentSize } from '../../lib/autoIndent'
 import { LANG_ORDER, langClass, langInfo } from '../../lib/languages'
 import { WebEditor } from '../../components/WebWorkspace'
 import DiagramEditor from '../../components/DiagramEditor'
@@ -46,6 +51,7 @@ const editorOptions = {
   padding: { top: 10 },
   renderLineHighlight: 'none' as const,
   overviewRulerLanes: 0,
+  ...AUTO_INDENT_OPTIONS,
 }
 
 /** A form section: explanation on the left, fields on the right (stacked on small screens). */
@@ -107,7 +113,17 @@ export default function AdminTaskFormPage() {
     solution: modelSolution, language, week, setWeek, picked: weekPicked })
   const [testCases, setTestCases] = useState<TestCaseForm[]>([])
   const [saving, setSaving] = useState(false)
-  const [error, setError] = useState('')
+  // the last problem (any step): told as a panel, the same way everywhere (components/Problem)
+  const [problem, setProblem] = useState<Problem | null>(null)
+  const { describe, simple } = useProblems()
+  const focusTitle = () => {
+    const el = document.getElementById('title') as HTMLInputElement | null
+    el?.scrollIntoView({ behavior: 'smooth', block: 'center' }); el?.focus({ preventScroll: true })
+  }
+  const showProblem = (pb: Problem) => {
+    setProblem(pb)
+    setTimeout(() => document.getElementById('form-problem')?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 60)
+  }
   // "Fill expected outputs from the model solution": per-test result of running the solution
   const [filling, setFilling] = useState(false)
   const [fillResult, setFillResult] = useState<Record<number, { ok: boolean; changed: boolean; error?: string }>>({})
@@ -178,20 +194,20 @@ export default function AdminTaskFormPage() {
     })
   }
   const testsFromSolution = async () => {
-    setError('')
+    setProblem(null)
     try {
       addDiagramTests((await adminApi.diagramTests({ kind: diagram!, model_solution: modelSolution, lang: contentLang })).tests)
-    } catch (err: any) { setError(tError(err.response?.data?.detail, 'form.suggestFailed')) }
+    } catch (err: any) { showProblem(describe(err, 'tests', testsFromSolution)) }
   }
   const drawWithAI = async () => {
     if (parseDiagram(modelSolution, diagram!).nodes.length && !confirm(t('dg.redrawConfirm'))) return
-    setDrawing(true); setError('')
+    setDrawing(true); setProblem(null)
     try {
       const r = await adminApi.diagramDraft({ kind: diagram!, description: texts[contentLang].description || description, lang: contentLang, file: drawFile })
       setModelSolution(r.model_solution)
       addDiagramTests(r.tests)
     } catch (err: any) {
-      setError(tError(err.response?.data?.detail, 'dg.drawFailed'))
+      showProblem(describe(err, 'draw', drawWithAI))
     } finally { setDrawing(false) }
   }
 
@@ -221,7 +237,7 @@ export default function AdminTaskFormPage() {
     { type: 'code_sample', test_code: '// visual: 90', stdin: '', expected_output: '', is_hidden: false, order: prev.length, _new: true }])
 
   const suggest = async (instructions = '', count = 5, style = '') => {
-    setSuggesting(true); setError('')
+    setSuggesting(true); setProblem(null)
     try {
       const { tests } = await adminApi.suggestTests({
         language, description: texts[contentLang].description || description, model_solution: modelSolution,
@@ -239,7 +255,7 @@ export default function AdminTaskFormPage() {
       })
       setNotes((prev) => { const next = { ...prev }; tests.forEach((x, i) => { if (x.title) next[start + i] = x.title }); return next })
     } catch (err: any) {
-      setError(tError(err.response?.data?.detail, 'form.suggestFailed'))
+      showProblem(describe(err, 'suggest', () => suggest(instructions, count, style)))
     } finally { setSuggesting(false) }
   }
 
@@ -256,7 +272,7 @@ export default function AdminTaskFormPage() {
   }
 
   const fillFromSolution = async () => {
-    setFilling(true); setFillResult({}); setError('')
+    setFilling(true); setFillResult({}); setProblem(null)
     try {
       const payload = testCases.map((tc) => ({
         type: tables ? 'code_sample' : tc.type, test_code: tc.test_code, stdin: tc.stdin,
@@ -275,7 +291,7 @@ export default function AdminTaskFormPage() {
       }))
       setFillResult(info)
     } catch (err: any) {
-      setError(tError(err.response?.data?.detail, 'form.fillFailed'))
+      showProblem(describe(err, 'fill', fillFromSolution))
     } finally {
       setFilling(false)
     }
@@ -285,15 +301,15 @@ export default function AdminTaskFormPage() {
   // Always: the original -> the other language; then show the translation to check.
   const translateNow = async () => {
     const src = texts[contentLang]
-    if (!src.title.trim() && !src.description.trim()) { setLangTab(contentLang); setError(t('err.Nothing to translate')); return }
+    if (!src.title.trim() && !src.description.trim()) { setLangTab(contentLang); showProblem(simple('empty', { actions: [{ label: t('pb.toTitle'), onClick: focusTitle }] })); return }
     if (texts[other].title.trim() && !confirm(t('form.translateReplace'))) return
-    setTranslating(true); setError('')
+    setTranslating(true); setProblem(null)
     try {
       const r = await adminApi.translate({ title: src.title, description: src.description, source: contentLang, target: other })
       setTexts((p) => ({ ...p, [other]: { title: r.title, description: r.description } }))
       setLangTab(other)
     } catch (err: any) {
-      setError(tError(err.response?.data?.detail, 'form.translateFailed'))
+      showProblem(describe(err, 'translate', translateNow))
     } finally { setTranslating(false) }
   }
   const common = () => ({
@@ -304,30 +320,57 @@ export default function AdminTaskFormPage() {
     viz_note: vizNote.trim(),
   })
 
+  // Duplicates: the tasks in the bank with the same title or text (checked while the task is written). A duplicate is
+  // not added: the teacher ticks which ones to delete and replace with this one, or changes the title/text.
+  const [lockedOut, setLockedOut] = useState(false)   // a save was refused: the task is not theirs to change
+  const [dups, setDups] = useState<DuplicateTask[]>([])
+  const [replaceIds, setReplaceIds] = useState<Set<string>>(new Set())
+  useEffect(() => {
+    const o = texts[contentLang]
+    if (!o.title.trim() && !o.description.trim()) { setDups([]); return }
+    let live = true
+    const h = setTimeout(() => {
+      adminApi.duplicates({ title: o.title, description: o.description, translations: { [other]: texts[other] }, exclude_id: taskId })
+        .then((d: DuplicateTask[]) => {
+          if (!live) return
+          setDups(d)
+          setReplaceIds((s) => new Set([...s].filter((id) => d.some((x) => x.id === id))))
+        })
+        .catch(() => { /* the save still checks */ })
+    }, 500)
+    return () => { live = false; clearTimeout(h) }
+  }, [texts, contentLang, taskId]) // eslint-disable-line react-hooks/exhaustive-deps
+  const toggleReplace = (id: string) => setReplaceIds((s) => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n })
+
   /** Saves the form; returns the task's id (null if it couldn't). visibility: publish (true) / keep as a draft (false);
    *  unset = as it is. */
-  const persist = async (opts: { visibility?: boolean } = {}): Promise<string | null> => {
+  // noViz: the teacher is making the visualizations themselves (one example, or all): saving must not start making
+  // the other examples' visualizations of a posted task in the background
+  const persist = async (opts: { visibility?: boolean; noViz?: boolean } = {}): Promise<string | null> => {
+    const viz = !opts.noViz
     const pub = opts.visibility ?? isPublic
-    setError('')
-    if (!texts[contentLang].title.trim()) { setLangTab(contentLang); setError(t('form.titleRequired')); return null }
+    setProblem(null)
+    if (!texts[contentLang].title.trim()) { setLangTab(contentLang); showProblem(simple('title', { actions: [{ label: t('pb.toTitle'), onClick: focusTitle }] })); return null }
     setSaving(true)
     try {
       let id = taskId ?? null
       if (isEdit) {
-        await adminApi.updateTask(taskId!, { ...common(), starter_code: starterCode, model_solution: modelSolution, language, is_public: pub })
+        await adminApi.updateTask(taskId!, { ...common(), starter_code: starterCode, model_solution: modelSolution, language, is_public: pub,
+          replace_ids: [...replaceIds] }, viz)
         qc.invalidateQueries({ queryKey: ['viz-status', taskId] })
         for (const tc of testCases) {
           const data = {
             type: tables ? 'code_sample' : tc.type, test_code: tc.test_code, stdin: tc.stdin,
             expected_output: tc.expected_output, is_hidden: tc.is_hidden, order: tc.order,
           }
-          if (tc._new) await adminApi.addTestCase(taskId!, data)
-          else if (tc._dirty && tc.id) await adminApi.updateTestCase(taskId!, tc.id, data)
+          if (tc._new) await adminApi.addTestCase(taskId!, data, viz)
+          else if (tc._dirty && tc.id) await adminApi.updateTestCase(taskId!, tc.id, data, viz)
         }
         qc.invalidateQueries({ queryKey: ['admin-task', taskId] })
       } else {
         const created = await adminApi.createTask({
           ...common(), starter_code: starterCode, model_solution: modelSolution, language, is_public: pub && isCode,
+          replace_ids: [...replaceIds],
           test_cases: (isCode ? testCases : []).map((tc) => ({
             type: tables ? 'code_sample' : tc.type, test_code: tc.test_code, stdin: tc.stdin,
             expected_output: tc.expected_output, is_hidden: tc.is_hidden, order: tc.order,
@@ -341,9 +384,21 @@ export default function AdminTaskFormPage() {
       qc.invalidateQueries({ queryKey: ['admin-task', id] })
       qc.invalidateQueries({ queryKey: ['viz-status', id] })
       setIsPublic(pub)
+      if (replaceIds.size) {   // the replaced ones are gone
+        setDups((d) => d.filter((x) => !replaceIds.has(x.id)))
+        setReplaceIds(new Set())
+        qc.invalidateQueries({ queryKey: ['admin-task', id] })
+      }
       return id
     } catch (err: any) {
-      setError(tError(err.response?.data?.detail, 'form.saveFailed'))
+      const detail = err.response?.data?.detail
+      if (err.response?.status === 409 && detail?.code === 'task.duplicate') {
+        setDups((d) => [...d, ...(detail.duplicates as DuplicateTask[]).filter((x) => !d.some((y) => y.id === x.id))])
+        showProblem(simple('duplicate', { actions: [{ label: t('pb.duplicate.see'),
+          onClick: () => document.getElementById('dup-warning')?.scrollIntoView({ behavior: 'smooth', block: 'center' }) }] }))
+      } else if (err.response?.status === 403 && (detail === 'task.notYours' || detail === 'subject.notYours') && isEdit) {
+        setLockedOut(true)
+      } else showProblem(describe(err, 'save', () => persist(opts)))
       return null
     } finally {
       setSaving(false)
@@ -360,7 +415,7 @@ export default function AdminTaskFormPage() {
       if (id) navigate(`/admin/tasks/${id}/edit?step=3&viz=1`, { replace: true })
       return
     }
-    const id = await persist()
+    const id = await persist({ noViz: true })   // the loop below makes them, one by one, with progress
     if (!id) return
     const st = await adminApi.vizStatus(id)          // the saved examples (ids), after saving
     setVizRun({ done: 0, total: st.tests.length })
@@ -370,25 +425,55 @@ export default function AdminTaskFormPage() {
         setVizRun({ done: k + 1, total: st.tests.length })
       }
     } catch (e: any) {
-      setError(tError(e.response?.data?.detail, 'viz.makeFailed'))
+      showProblem(describe(e, 'viz', visualizeAll))
     } finally {
       setVizRun(null)
+      qc.invalidateQueries({ queryKey: ['viz-status', id] })
+    }
+  }
+  // one example at a time (fewer tokens than all at once): saved first, then just that one, in both languages
+  // index = the example's place among the examples: a new task (or a new example) has no id until it is saved,
+  // so it is saved first — a new task as a draft, which stays in the bank — and the example found by its place
+  const [vizOneId, setVizOneId] = useState<number | null>(null)
+  const visualizeOne = async (index: number) => {
+    if (!isEdit) {
+      const id = await persist({ visibility: false, noViz: true })
+      if (id) navigate(`/admin/tasks/${id}/edit?step=3&vizOne=${index}`, { replace: true })
+      return
+    }
+    const id = await persist({ noViz: true })   // only this example: not the others in the background
+    if (!id) return
+    setVizOneId(index); setProblem(null)
+    try {
+      const st = await adminApi.vizStatus(id)
+      const x = st.tests[index]
+      if (!x) throw new Error('example')
+      await adminApi.vizOne(id, x.id)
+    } catch (e: any) {
+      showProblem(describe(e, 'viz', () => visualizeOne(index)))
+    } finally {
+      setVizOneId(null)
       qc.invalidateQueries({ queryKey: ['viz-status', id] })
     }
   }
   // arriving from "visualize" on a new task: go on with it once the task is loaded
   // (it waits until the loaded task is in the form, so it saves and visualizes what is there)
   const autoViz = useRef(false)
-  const [pendingViz, setPendingViz] = useState(false)
+  const [pendingViz, setPendingViz] = useState<'all' | number | null>(null)
   useEffect(() => {
-    if (isEdit && task && search.get('viz') === '1' && !autoViz.current) {
+    const one = search.get('vizOne')
+    if (isEdit && task && (search.get('viz') === '1' || one !== null) && !autoViz.current) {
       autoViz.current = true
-      setPendingViz(true)
+      setPendingViz(one !== null ? Number(one) : 'all')
       navigate(`/admin/tasks/${taskId}/edit?step=3`, { replace: true })
     }
   }, [isEdit, task]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
-    if (pendingViz && texts[contentLang].title.trim()) { setPendingViz(false); visualizeAll() }
+    if (pendingViz !== null && texts[contentLang].title.trim()) {
+      const which = pendingViz
+      setPendingViz(null)
+      if (which === 'all') visualizeAll(); else visualizeOne(which)
+    }
   }, [pendingViz, texts]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // the three phases, for publishing
@@ -400,7 +485,13 @@ export default function AdminTaskFormPage() {
   ]
   const complete = phases.every((x) => x.ok)
 
-  const saveAs = async (visibility: boolean) => { if (await persist({ visibility })) navigate('/admin/tasks') }
+  // back to the bank, opened at the task's subject; a draft is said there and marked (it is not shown to students)
+  const saveAs = async (visibility: boolean) => {
+    const id = await persist({ visibility })
+    if (!id) return
+    navigate(`/admin/tasks?subject=${subjectId || 'none'}`,
+      { state: visibility ? {} : { savedId: id, savedTitle: texts[contentLang].title.trim() } })
+  }
 
   /** The whole task as students see it — saved first (a new one as a draft), then its page in preview mode. */
   const preview = async () => {
@@ -414,6 +505,17 @@ export default function AdminTaskFormPage() {
     return (
       <div className="flex items-center justify-center h-screen text-ink-muted">
         <Loader2 className="animate-spin" size={22} />
+      </div>
+    )
+  }
+
+  if (isEdit && task && (task.can_edit === false || lockedOut)) {
+    return (
+      <div className="min-h-screen bg-paper">
+        <AppHeader showAdminLink={false} />
+        <main className="px-4 pb-16">
+          <NotYourTask title={task.title} subject={(subj?.subjects ?? []).find((x) => x.id === task.subject_id)} />
+        </main>
       </div>
     )
   }
@@ -433,7 +535,7 @@ export default function AdminTaskFormPage() {
         <div className="max-w-5xl mx-auto px-4 sm:px-6 h-14 flex items-center gap-3">
           <h1 className="font-bold truncate">{title || (isEdit ? t('form.editTask') : t('form.newTask'))}</h1>
           <div className="ml-auto flex items-center gap-2">
-            {error && <span role="alert" className="text-bad text-sm hidden md:inline">{error}</span>}
+            {problem && <ProblemChip problem={problem} target="form-problem" />}
             <Link to="/admin/tasks" className="btn-ghost">{t('form.cancel')}</Link>
             <button onClick={preview} disabled={saving} className="btn-secondary" data-tour="task-preview" title={t('preview.hint')}>
               <MonitorPlay size={15} /> <span className="hidden sm:inline">{t('preview.button')}</span>
@@ -461,7 +563,17 @@ export default function AdminTaskFormPage() {
       </div>
 
       <main className="max-w-5xl mx-auto px-4 sm:px-6 pb-16">
-        {error && <p role="alert" className="md:hidden mt-4 text-sm text-bad bg-bad-soft rounded-lg px-3 py-2">{error}</p>}
+        {isEdit && task && (
+          <div className="mt-4 text-[12.5px] text-ink-muted">
+            <OriginDate origin={task.origin} createdAt={task.created_at} />
+            <ReplacedNote replaced={task.replaced} className="mt-1" />
+          </div>
+        )}
+        {dups.length > 0 && (
+          <div className="mt-4">
+            <DuplicateWarning id="dup-warning" dups={dups} replace={replaceIds} onToggle={toggleReplace} />
+          </div>
+        )}
         {/* the AI studio: instructions -> task, tests, visualization (never counted in the daily allowance) */}
         <AIStudio
           language={language} onLanguage={setLanguage} isInstalled={isInstalled}
@@ -478,11 +590,13 @@ export default function AdminTaskFormPage() {
             el?.scrollIntoView({ behavior: 'smooth', block: 'start' }); (el?.querySelector('textarea, input') as HTMLElement | null)?.focus({ preventScroll: true })
           }}
           onDeleteTest={(n) => { if (confirm(t('studio.deleteTestConfirm', { n }))) removeTestCase(n - 1) }}
-          vizNote={vizNote} onVizNote={setVizNote} diagram={!!diagram} formError={error}
+          vizNote={vizNote} onVizNote={setVizNote} diagram={!!diagram} problem={problem} onProblemClose={() => setProblem(null)} onProblem={showProblem}
           initialStep={search.get('step') === '3' ? 3 : undefined}
           vizStatus={
             <VizStep taskId={taskId} examples={examples} status={vizQ.data} unsaved={!isEdit || unsavedTests} run={vizRun}
-              busy={saving || !!vizRun} onVisualize={visualizeAll} tables={!!tables} diagram={!!diagram}
+              busy={saving || !!vizRun || vizOneId !== null} onVisualize={visualizeAll} tables={!!tables} diagram={!!diagram}
+              onVisualizeOne={visualizeOne} oneRunning={vizOneId}
+              onError={(e, retry) => showProblem(describe(e, 'viz', retry))}
               noteOk={!!vizNote.trim()}
               onRedone={(id, note) => {
                 setTestCases((tcs) => tcs.map((x) => (x.id === id ? { ...x, viz_note: note } : x)))   // not "dirty": saved already
@@ -600,9 +714,12 @@ export default function AdminTaskFormPage() {
 
         {isCode && <>
         <Section id="sec-code" title={diagram ? t('dg.starter') : t('form.starterCode')} hint={diagram ? t('dg.starterHint') : t('form.starterCodeHint')}>
+          {!diagram && starterCode.trim() !== '' && starterCode.trim() === modelSolution.trim() && (
+            <p role="alert" className="mb-2 text-[13px] rounded-lg bg-bad-soft text-bad px-3 py-2">{t('form.starterIsSolution')}</p>
+          )}
           <div className="card overflow-hidden" style={{ height: web ? 280 : diagram ? 260 : 200 }}>
             {diagram ? <DiagramEditor code={starterCode} onChange={setStarterCode} kind={diagram} /> : web ? <WebEditor code={starterCode} onChange={setStarterCode} /> :
-            <Editor language={langInfo(language).monaco} value={starterCode} onChange={(v) => setStarterCode(v || '')} options={editorOptions} beforeMount={defineAleTheme} theme={editorTheme(language)} loading={<span className="text-sm text-ink-muted">{t('common.loading')}</span>} />}
+            <Editor language={langInfo(language).monaco} value={starterCode} onChange={(v) => setStarterCode(v || '')} options={{ ...editorOptions, tabSize: indentSize(langInfo(language).monaco) }} beforeMount={defineAleTheme} theme={editorTheme(language)} loading={<span className="text-sm text-ink-muted">{t('common.loading')}</span>} />}
           </div>
         </Section>
 
@@ -625,7 +742,7 @@ export default function AdminTaskFormPage() {
           )}
           <div className="card overflow-hidden border-dashed" style={{ height: web ? 380 : diagram ? 460 : 320 }}>
             {diagram ? <DiagramEditor code={modelSolution} onChange={setModelSolution} kind={diagram} /> : web ? <WebEditor code={modelSolution} onChange={setModelSolution} /> :
-            <Editor language={langInfo(language).monaco} value={modelSolution} onChange={(v) => setModelSolution(v || '')} options={editorOptions} beforeMount={defineAleTheme} theme={editorTheme(language)} loading={<span className="text-sm text-ink-muted">{t('common.loading')}</span>} />}
+            <Editor language={langInfo(language).monaco} value={modelSolution} onChange={(v) => setModelSolution(v || '')} options={{ ...editorOptions, tabSize: indentSize(langInfo(language).monaco) }} beforeMount={defineAleTheme} theme={editorTheme(language)} loading={<span className="text-sm text-ink-muted">{t('common.loading')}</span>} />}
           </div>
         </Section>
 
@@ -767,24 +884,27 @@ export default function AdminTaskFormPage() {
 /** Step 3 of the studio: the task's examples (visible tests) and their visualizations. "Visualize" makes them all,
  *  following the teacher's instructions above (a new task is saved as a draft first); each is stored, in Macedonian and
  *  English, and that is exactly what students see. Each can be looked at here and downloaded as one HTML file. */
-function VizStep({ taskId, examples, status, unsaved, run, busy, onVisualize, tables, diagram, noteOk, onRedone }: {
+function VizStep({ taskId, examples, status, unsaved, run, busy, onVisualize, onVisualizeOne, oneRunning, tables, diagram, noteOk, onRedone, onError }: {
   taskId?: string; examples: TestCaseForm[]; status?: VizStatus; unsaved: boolean; run: { done: number; total: number } | null
   busy: boolean; onVisualize: () => void; tables: boolean; diagram: boolean
+  onVisualizeOne: (index: number) => void            // just this example (both languages): fewer tokens; saves first
+  oneRunning: number | null                          // the example (its place) being visualized one by one
   noteOk: boolean                                    // the teacher wrote the instructions (needed before the AI runs)
   onRedone: (testId: string, note: string) => void   // one example made again with its own instruction
+  onError: (err: any, retry?: () => void) => void    // told by the form's problem panel
 }) {
-  const { t, tError } = useLanguage()
+  const { t } = useLanguage()
   const [open, setOpen] = useState<{ tc: any; n: number } | null>(null)
-  const [err, setErr] = useState('')
   const [editing, setEditing] = useState<string | null>(null)   // the example whose visualization is being changed
   const [fix, setFix] = useState('')
   const [redoing, setRedoing] = useState<string | null>(null)
+  const [confirmAll, setConfirmAll] = useState(false)   // "visualize all" asks first: it can use many tokens
   const redo = async (tc: TestCaseForm) => {
-    setRedoing(tc.id!); setErr('')
+    setRedoing(tc.id!)
     try {
       await adminApi.vizOne(taskId!, tc.id!, fix)
       onRedone(tc.id!, fix.trim()); setEditing(null)
-    } catch (e: any) { setErr(tError(e.response?.data?.detail, 'viz.makeFailed')) }
+    } catch (e: any) { onError(e, () => redo(tc)) }
     finally { setRedoing(null) }
   }
   if (diagram) return <p className="text-[12.5px] text-ink-muted">{t('viz.diagramNone')}</p>
@@ -796,7 +916,7 @@ function VizStep({ taskId, examples, status, unsaved, run, busy, onVisualize, ta
       const url = URL.createObjectURL(await adminApi.vizHtml(taskId!, tcId, lang))
       const a = document.createElement('a'); a.href = url; a.download = `visualization-${n}-${lang}.html`; a.click()
       setTimeout(() => URL.revokeObjectURL(url), 2000)
-    } catch (e: any) { setErr(tError(e.response?.data?.detail, 'viz.makeFailed')) }
+    } catch (e: any) { onError(e, () => download(tcId, n, lang)) }
   }
   return (
     <div className="rounded-xl border-2 border-line overflow-hidden">
@@ -807,17 +927,36 @@ function VizStep({ taskId, examples, status, unsaved, run, busy, onVisualize, ta
           </p>
           <p className="text-[12px] text-ink-muted">{unsaved && !run ? t('viz.willSave') : t('viz.sameForAll')}</p>
         </div>
-        <button type="button" className={ready ? 'btn-secondary' : 'btn-primary'} onClick={onVisualize} disabled={busy || !noteOk}
+        <button type="button" className={ready ? 'btn-secondary' : 'btn-primary'} onClick={() => setConfirmAll(true)} disabled={busy || !noteOk || confirmAll}
           title={!noteOk ? t('viz.needNote') : undefined}>
           {run ? <Loader2 size={15} className="animate-spin" /> : <Sparkles size={15} />}
           {ready ? t('viz.again') : t('viz.visualizeAll')}
         </button>
       </div>
+      {!run && (
+        <p className="px-4 py-2 flex items-start gap-2 text-[12.5px] text-ink-soft bg-marker-soft/50 border-t border-line-soft">
+          <AlertTriangle size={14} className="mt-[1px] shrink-0 text-marker-deep" aria-hidden />
+          <span>{t('viz.tokensWarn', { n: examples.length, calls: examples.length * 2 })}</span>
+        </p>
+      )}
+      {confirmAll && (
+        <div role="alertdialog" aria-labelledby="viz-all-q" className="px-4 py-3 border-t-2 border-marker bg-surface">
+          <p id="viz-all-q" className="font-bold text-[13.5px] flex items-center gap-2">
+            <AlertTriangle size={15} className="text-marker-deep" aria-hidden /> {t('viz.allConfirm', { n: examples.length, calls: examples.length * 2 })}
+          </p>
+          <p className="mt-1 text-[12.5px] text-ink-muted">{t('viz.allConfirmHint')}</p>
+          <div className="mt-2.5 flex flex-wrap gap-2">
+            <button type="button" className="btn-primary btn-sm" onClick={() => { setConfirmAll(false); onVisualize() }}>
+              <Sparkles size={13} /> {t('viz.allYes', { n: examples.length })}
+            </button>
+            <button type="button" className="btn-ghost btn-sm" onClick={() => setConfirmAll(false)}>{t('viz.allOneByOne')}</button>
+          </div>
+        </div>
+      )}
       {run && (
         <div className="h-1.5 bg-line"><div className="h-full bg-cobalt transition-all" style={{ width: `${(run.done / Math.max(run.total, 1)) * 100}%` }} /></div>
       )}
       {!noteOk && <p className="px-4 pt-2.5 text-[12.5px] font-semibold text-ink">{t('viz.needNote')}</p>}
-      {err && <p role="alert" className="px-4 pt-2 text-[12px] text-bad">{err}</p>}
       <ul className="divide-y divide-line-soft">
         {examples.map((tc, i) => {
           const made = tc.id && !tc._new && !tc._dirty ? madeOf(tc.id) : undefined
@@ -834,6 +973,12 @@ function VizStep({ taskId, examples, status, unsaved, run, busy, onVisualize, ta
                   {made?.[l] ? <Check size={11} strokeWidth={3} /> : <span className="w-[11px] text-center">·</span>} {l.toUpperCase()}
                 </span>
               ))}
+              <button type="button" className={made?.mk && made?.en ? 'btn-ghost btn-sm' : 'btn-secondary btn-sm'}
+                disabled={busy || !!redoing || !noteOk} title={!noteOk ? t('viz.needNote') : saved ? t('viz.oneHint') : t('viz.oneSaves')}
+                onClick={() => onVisualizeOne(i)}>
+                {oneRunning === i ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
+                {oneRunning === i ? t('viz.oneRunning') : made?.mk && made?.en ? t('viz.oneAgain') : t('viz.one')}
+              </button>
               {saved && (
                 <button type="button" className="btn-ghost btn-sm" disabled={busy || !!redoing}
                   onClick={() => { setEditing(editing === tc.id ? null : tc.id!); setFix(tc.viz_note ?? '') }}>
@@ -867,7 +1012,7 @@ function VizStep({ taskId, examples, status, unsaved, run, busy, onVisualize, ta
                   </div>
                 </div>
               )}
-              {!saved && <p className="basis-full pl-[6rem] text-[11.5px] text-ink-muted">{t('viz.saveToEdit')}</p>}
+              {!saved && <p className="basis-full pl-[6rem] text-[11.5px] text-ink-muted">{t('viz.oneSaves')}</p>}
             </li>
           )
         })}

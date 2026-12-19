@@ -7,8 +7,8 @@ interface AuthContextType {
   user: User | null
   loading: boolean
   login: (email: string, password: string) => Promise<void>
-  /** Sign up with the basics (the e-mail decides student / teacher); the picture is uploaded right after. */
-  register: (data: RegisterData) => Promise<void>
+  /** Sign up (the form as JSON, plus a document when that is the proof); the picture is uploaded right after. */
+  register: (data: RegisterData, document?: File | null) => Promise<void>
   logout: () => void
   /** After Microsoft sign-in: store the token and load the account. */
   loginWithToken: (token: string) => Promise<void>
@@ -16,7 +16,10 @@ interface AuthContextType {
   refreshUser: () => Promise<void>
 }
 
-export interface RegisterData { email: string; password: string; name: string; study_year?: number | null; title?: string }
+export interface RegisterData { email: string; password: string; name: string; affiliation: 'finki' | 'other' | 'self'
+  role: string; institution?: string; index?: object | null; captcha?: string
+  recovery_question: string; recovery_answer: string
+  study_year?: number | null; title?: string; subject_ids?: string[] }
 
 const AuthContext = createContext<AuthContextType | null>(null)
 
@@ -54,8 +57,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setUser(data.user)
   }
 
-  const register = async (form: RegisterData) => {
-    const data = await authApi.register(form)
+  const register = async (form: RegisterData, document?: File | null) => {
+    const data = await authApi.register(form, document)
+    try { sessionStorage.setItem('ale-mail-failed', data.mail_failed ? '1' : '0') } catch { /* ignore */ }
     localStorage.setItem('ale_token', data.access_token)
     localStorage.setItem('ale_user', JSON.stringify(data.user))
     setFlag(START_KEY)   // right after signing up, the tour starts by itself

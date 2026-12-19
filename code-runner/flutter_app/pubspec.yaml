@@ -1,0 +1,21 @@
+# Template project for Flutter tasks (code-runner/app/languages.py: build_flutter). Every test runs on a copy of it:
+# lib/solution.dart = the student's code, test/ale_test.dart = the test. Packages are resolved once, when the image
+# is built, so tests run offline.
+name: ale_app
+description: ALE Flutter task template
+publish_to: none
+version: 1.0.0
+
+environment:
+  sdk: ">=3.4.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+
+flutter:
+  uses-material-design: true

@@ -2,7 +2,7 @@ import uuid
 from typing import Optional
 from dataclasses import asdict
 
-from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, delete, func
 from sqlalchemy.orm import selectinload
@@ -16,9 +16,10 @@ from app.schemas.task import (
     TaskCreate, TaskUpdate, TaskAdminOut, TaskListItem, TestCaseCreate, TestCaseOut,
     ImportPreviewOut, ImportQuestionPreview, ImportSkipped, ImportCommitIn, ImportCommitOut,
     RunPreviewIn, RunPreviewOut, RunPreviewResult, SuggestTestsIn, TaskDraftIn, TranslateIn, VisualizeTestIn,
+    DuplicateCheckIn, DuplicateOut, TaskIdsIn,
 )
 from app.core.language import Lang
-from app.services import agent_service, code_runner_client, content, curriculum, diagrams, limits, practice, visualization, viz_html, week_guess
+from app.services import agent_service, code_runner_client, content, curriculum, diagrams, duplicates, limits, practice, visualization, viz_html, week_guess
 from app.services.coderunner_import import parse_moodle_xml, CoderunnerImportError, MAX_BYTES
 from app.core import access
 from app.core.access import get_current_staff
@@ -31,11 +32,47 @@ router = APIRouter(prefix="/admin", tags=["admin"])
 @router.get("/tasks", response_model=list[TaskListItem])
 async def list_tasks(
     db: AsyncSession = Depends(get_db),
-    _: User = Depends(get_current_staff),
+    user: User = Depends(get_current_staff),
     lang: Optional[Lang] = Depends(content.reader_language),
 ):
     result = await db.execute(select(Task).where(Task.generated_for.is_(None)).order_by(Task.created_at))  # not students' AI practice
-    return [TaskListItem.model_validate(t).model_copy(update={"title": content.title(t, lang)}) for t in result.scalars().all()]
+    from app.models.task import SubjectTeacher
+    mine = set((await db.execute(select(SubjectTeacher.subject_id).where(SubjectTeacher.user_id == user.id))).scalars().all())
+    admin = access.is_admin(user)
+    tasks = result.scalars().all()
+    drafts = [t for t in tasks if not t.is_public]
+    tests_of: dict = {}
+    if drafts:
+        rows = (await db.execute(select(TestCase.task_id, func.count(TestCase.id))
+                                 .where(TestCase.task_id.in_([t.id for t in drafts])).group_by(TestCase.task_id))).all()
+        tests_of = dict(rows)
+    out = []
+    for t in tasks:
+        can_edit = admin or t.created_by == user.id or (t.subject_id in mine and user.role == "teacher")
+        missing: list[str] = []
+        if not t.is_public and can_edit:   # what a draft still lacks (the bank marks it "unfinished")
+            missing = await _missing(db, t, tests_of.get(t.id, 0))
+        out.append(TaskListItem.model_validate(t).model_copy(update={
+            "title": content.title(t, lang), "origin": duplicates.origin_of(t),
+            # the admin, the author, or a teacher of its subject (else the bank shows it locked)
+            "can_edit": can_edit, "missing": missing}))
+    return out
+
+
+async def _missing(db: AsyncSession, task: Task, n_tests: int) -> list[str]:
+    """What a draft still lacks before it can be posted (the three phases of the task form)."""
+    missing = []
+    if not (task.description or "").strip():
+        missing.append("text")
+    if not (task.model_solution or "").strip():
+        missing.append("solution")
+    if n_tests == 0:
+        missing.append("tests")
+    else:
+        st = await visualization.status(db, task)
+        if st["made"] < st["total"]:
+            missing.append("viz")
+    return missing
 
 
 async def _subject(db: AsyncSession, subject_id):
@@ -66,10 +103,45 @@ async def _task_for_edit(db: AsyncSession, user: User, task_id) -> Task:
     return task
 
 
-async def _admin_out(db: AsyncSession, task_id) -> TaskAdminOut:
+async def _admin_out(db: AsyncSession, task_id, user: User | None = None) -> TaskAdminOut:
     task = (await db.execute(select(Task).options(selectinload(Task.test_cases)).where(Task.id == task_id))).scalar_one()
-    out = TaskAdminOut.model_validate(task)
-    return out
+    update = {"origin": duplicates.origin_of(task)}
+    if user is not None:
+        update["can_edit"] = await access.may_edit_task(db, user, task)
+    return TaskAdminOut.model_validate(task).model_copy(update=update)
+
+
+def _duplicates_error(e: "duplicates.Duplicates") -> HTTPException:
+    """409: the task has the same title or text as tasks in the bank that were not chosen to be replaced."""
+    detail = {"code": "task.duplicate", "duplicates": e.duplicates}
+    if e.index is not None:
+        detail["index"] = e.index
+    return HTTPException(status_code=409, detail=detail)
+
+
+async def _replace_duplicates(db: AsyncSession, user: User, found, replace_ids, index=None) -> list[dict]:
+    """Deletes the duplicates the teacher chose to replace (all of them must be chosen); returns what the new task
+    keeps about them."""
+    try:
+        old = await duplicates.resolve(db, user, found, replace_ids, index)
+    except duplicates.Duplicates as e:
+        raise _duplicates_error(e)
+    except PermissionError:
+        raise HTTPException(status_code=403, detail="dup.notYours")
+    kept = [duplicates.record(t) for t in old]
+    for t in old:
+        await duplicates.remove(db, t)
+    return kept
+
+
+@router.post("/tasks/duplicates", response_model=list[DuplicateOut])
+async def check_duplicates(body: DuplicateCheckIn, db: AsyncSession = Depends(get_db),
+                           user: User = Depends(get_current_staff)):
+    """The tasks in the bank with the same title or text as the task in the form (checked while it is written)."""
+    tr = {k: v.model_dump() for k, v in body.translations.items()}
+    found = duplicates.match(await duplicates.bank(db), body.title, body.description, tr,
+                             exclude={body.exclude_id} if body.exclude_id else None)
+    return await duplicates.describe(db, user, found)
 
 
 
@@ -84,6 +156,9 @@ async def create_task(
     subject_id = await _subject(db, data.subject_id)
     if subject_id is not None:
         await access.require_teaches(db, current_user, subject_id)
+    translations = {k: v.model_dump() for k, v in data.translations.items() if v.title or v.description}
+    found = duplicates.match(await duplicates.bank(db), data.title, data.description, translations)
+    replaced = await _replace_duplicates(db, current_user, found, data.replace_ids)
     task = Task(
         title=data.title,
         description=data.description,
@@ -97,7 +172,9 @@ async def create_task(
         created_by=current_user.id,
         kind=data.kind,
         content_lang=data.content_lang,
-        translations={k: v.model_dump() for k, v in data.translations.items() if v.title or v.description},
+        translations=translations,
+        origin="created",
+        replaced=replaced,
     )
     db.add(task)
     await db.flush()
@@ -117,25 +194,28 @@ async def create_task(
     await db.commit()
     if task.is_public:
         visualization.prepare_in_background(task.id)
-    return await _admin_out(db, task.id)
+    return await _admin_out(db, task.id, current_user)
 
 
 @router.get("/tasks/{task_id}", response_model=TaskAdminOut)
 async def get_task(
     task_id: str,
     db: AsyncSession = Depends(get_db),
-    _: User = Depends(get_current_staff),
+    user: User = Depends(get_current_staff),
 ):
     result = await db.execute(select(Task.id).where(Task.id == task_id))
     if result.scalar_one_or_none() is None:
         raise HTTPException(status_code=404, detail="Task not found")
-    return await _admin_out(db, task_id)
+    return await _admin_out(db, task_id, user)   # can_edit: else the form shows who may change it
 
 
 @router.put("/tasks/{task_id}", response_model=TaskAdminOut)
 async def update_task(
     task_id: str,
     data: TaskUpdate,
+    # viz=0: save without making the missing visualizations of a posted task in the background (the teacher is
+    # visualizing the examples themselves, one by one or all: otherwise the others would be made — and paid — too)
+    viz: bool = Query(True),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_staff),
 ):
@@ -148,6 +228,20 @@ async def update_task(
     await _may_edit(db, current_user, task)
 
     values = data.model_dump(exclude_none=True)
+    replace_ids = values.pop("replace_ids", [])
+    if replace_ids or any(k in values for k in ("title", "description", "translations")):
+        # a changed title/text may not make it a duplicate of another task (unless that one is replaced); an older
+        # pair does not block other edits, but may be replaced too when chosen
+        tr = values.get("translations", task.translations)
+        tr = {k: v for k, v in tr.items() if v.get("title") or v.get("description")}
+        in_bank = await duplicates.bank(db)
+        before = {t.id for t, _ in duplicates.match(in_bank, task.title, task.description, task.translations, exclude={task.id})}
+        chosen = {uuid.UUID(str(x)) for x in replace_ids}
+        found = [(t, r) for t, r in duplicates.match(in_bank, values.get("title", task.title),
+                                                     values.get("description", task.description), tr, exclude={task.id})
+                 if t.id not in before or t.id in chosen]
+        if found:
+            task.replaced = [*(task.replaced or []), *await _replace_duplicates(db, current_user, found, replace_ids)]
     if "subject_id" in values:
         values["subject_id"] = await _subject(db, values["subject_id"] or None)
         if values["subject_id"] is not None and values["subject_id"] != task.subject_id:
@@ -161,9 +255,9 @@ async def update_task(
     if task.kind != "code":
         task.is_public = False
     await db.commit()
-    if task.is_public:
+    if task.is_public and viz:
         visualization.prepare_in_background(task.id)
-    return await _admin_out(db, task.id)
+    return await _admin_out(db, task.id, current_user)
 
 
 @router.post("/tasks/translate")
@@ -371,13 +465,48 @@ async def delete_task(
     current_user: User = Depends(get_current_staff),
 ):
     task = await _task_for_edit(db, current_user, task_id)
-    # Students' sessions on this task go with it (attempts -> steps -> sessions, in FK order).
-    session_ids = select(Session.id).where(Session.task_id == task.id)
-    await db.execute(delete(StepAttempt).where(StepAttempt.session_id.in_(session_ids)))
-    await db.execute(delete(SessionStep).where(SessionStep.session_id.in_(session_ids)))
-    await db.execute(delete(Session).where(Session.task_id == task.id))
-    await db.delete(task)
+    await duplicates.remove(db, task)   # students' sessions on this task go with it
     await db.commit()
+
+
+async def _tasks_for_edit(db: AsyncSession, user: User, ids) -> list[Task]:
+    """The chosen tasks, each one the reader may change; one missing or not theirs and nothing is done."""
+    wanted = list(dict.fromkeys(ids))
+    tasks = (await db.execute(select(Task).where(Task.id.in_(wanted)))).scalars().all()
+    if len(tasks) != len(wanted):
+        raise HTTPException(status_code=404, detail="Task not found")
+    for task in tasks:
+        await _may_edit(db, user, task)
+    return list(tasks)
+
+
+@router.post("/tasks/bulk-usage")
+async def tasks_usage(
+    data: TaskIdsIn,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_staff),
+):
+    """How much student work deleting the chosen tasks would remove (shown in the confirmation)."""
+    tasks = await _tasks_for_edit(db, current_user, data.ids)
+    row = (await db.execute(
+        select(func.count(Session.id), func.count(func.distinct(Session.user_id)))
+        .where(Session.task_id.in_([t.id for t in tasks]))
+    )).one()
+    return {"tasks": len(tasks), "sessions": row[0], "students": row[1]}
+
+
+@router.post("/tasks/bulk-delete")
+async def delete_tasks(
+    data: TaskIdsIn,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_staff),
+):
+    """Deletes several tasks at once (old or unneeded tasks of a subject): all of them, or none."""
+    tasks = await _tasks_for_edit(db, current_user, data.ids)
+    for task in tasks:
+        await duplicates.remove(db, task)   # with the students' sessions on it, as a single delete
+    await db.commit()
+    return {"deleted": len(tasks)}
 
 
 @router.get("/tasks/{task_id}/usage")
@@ -397,6 +526,9 @@ async def task_usage(
 async def add_test_case(
     task_id: str,
     data: TestCaseCreate,
+    # viz=0: save without making the missing visualizations of a posted task in the background (the teacher is
+    # visualizing the examples themselves, one by one or all: otherwise the others would be made — and paid — too)
+    viz: bool = Query(True),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_staff),
 ):
@@ -414,7 +546,7 @@ async def add_test_case(
     db.add(tc)
     await db.commit()
     await db.refresh(tc)
-    if task.is_public:
+    if task.is_public and viz:
         visualization.prepare_in_background(task.id)
     return TestCaseOut.model_validate(tc)
 
@@ -424,6 +556,9 @@ async def update_test_case(
     task_id: str,
     tc_id: str,
     data: TestCaseCreate,
+    # viz=0: save without making the missing visualizations of a posted task in the background (the teacher is
+    # visualizing the examples themselves, one by one or all: otherwise the others would be made — and paid — too)
+    viz: bool = Query(True),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_staff),
 ):
@@ -437,7 +572,7 @@ async def update_test_case(
     tc.expected_output, tc.is_hidden, tc.order = data.expected_output, data.is_hidden, data.order
     await db.commit()
     await db.refresh(tc)
-    if task.is_public:
+    if task.is_public and viz:
         visualization.prepare_in_background(task.id)
     return TestCaseOut.model_validate(tc)
 
@@ -512,7 +647,7 @@ _IMPORT_ERRORS = {
 async def import_coderunner_preview(
     file: UploadFile = File(...),
     db: AsyncSession = Depends(get_db),
-    _: User = Depends(get_current_staff),
+    user: User = Depends(get_current_staff),
 ):
     data = await file.read(MAX_BYTES + 1)
     try:
@@ -520,14 +655,17 @@ async def import_coderunner_preview(
     except CoderunnerImportError as e:
         raise HTTPException(status_code=400, detail=_IMPORT_ERRORS[e.code])
 
-    existing = {t.strip().lower() for t in (await db.execute(select(Task.title))).scalars().all()}
-    seen: set[str] = set()
+    in_bank = await duplicates.bank(db)
     out = []
+    earlier: list[tuple[int, set[str], set[str]]] = []   # the file's questions so far: index, titles, texts
     for q in questions:
-        key = q.title.strip().lower()
         d = asdict(q)
-        d["duplicate"] = key in existing or key in seen
-        seen.add(key)
+        found = duplicates.match(in_bank, q.title, q.description)
+        ti, te = duplicates.keys(q.title, q.description)
+        d["duplicates"] = await duplicates.describe(db, user, found)
+        d["duplicate_of"] = next((i for i, a, b in earlier if (ti & a) or (te & b)), None)
+        d["duplicate"] = bool(found) or d["duplicate_of"] is not None
+        earlier.append((q.index, ti, te))
         out.append(ImportQuestionPreview(**d))
     return ImportPreviewOut(questions=out, skipped=[ImportSkipped(**asdict(s)) for s in skipped],
                             suggested_subject_id=await _suggested_subject(db, [q.language for q in questions]))
@@ -555,10 +693,33 @@ async def import_commit(
         raise HTTPException(status_code=400, detail="Too many tasks in one import")
 
     subject_id = await _subject(db, body.subject_id)
+    # no duplicates: neither of a task in the bank (unless the importer chose to replace it) nor within the import
+    in_bank = await duplicates.bank(db)
+    seen: list[tuple[set[str], set[str]]] = []
+    replaced_by: list[list] = []
+    for i, data in enumerate(body.tasks):
+        ti, te = duplicates.keys(data.title, data.description)
+        if any((ti & a) or (te & b) for a, b in seen):
+            raise HTTPException(status_code=409, detail={"code": "import.duplicateInFile", "index": i, "duplicates": []})
+        seen.append((ti, te))
+        try:
+            replaced_by.append(await duplicates.resolve(db, current_user, duplicates.match(in_bank, data.title, data.description),
+                                                        data.replace_ids, index=i))
+        except duplicates.Duplicates as e:
+            raise _duplicates_error(e)
+        except PermissionError:
+            raise HTTPException(status_code=403, detail="dup.notYours")
     ids = []
-    for data in body.tasks:
+    gone: set = set()
+    for data, old in zip(body.tasks, replaced_by):
         if any(tc.type not in ("code_sample", "stdin_stdout") for tc in data.test_cases):
             raise HTTPException(status_code=400, detail="Invalid test case type")
+        kept = []
+        for t in old:
+            if t.id not in gone:       # two imported tasks could name the same old one
+                kept.append(duplicates.record(t))
+                await duplicates.remove(db, t)
+                gone.add(t.id)
         task = Task(
             title=data.title,
             description=data.description,
@@ -567,7 +728,9 @@ async def import_commit(
             language=data.language,
             created_by=current_user.id,
             subject_id=subject_id,
-            week=data.week if subject_id else None,   # the week the importer chose (or accepted from the AI)
+            week=data.week if subject_id else None,   # the week the importer chose (or accepted the suggestion)
+            origin="imported",
+            replaced=kept,
         )
         db.add(task)
         await db.flush()

@@ -30,6 +30,7 @@ from app.database import get_db
 from app.models.session import Session
 from app.models.task import Subject, SubjectTeacher, SubjectWeek, Task
 from app.models.user import User, UserProfile
+from app.models.focus import FocusSession, FocusSessionTask, StudentSubject
 from app.schemas.task import LANGUAGES
 from app.services import content, curriculum, limits, observability, practice
 
@@ -69,6 +70,7 @@ async def list_subjects(db: AsyncSession = Depends(get_db), user: User = Depends
     started = set((await db.execute(select(Task.subject_id).join(Session, Session.task_id == Task.id)
                                     .where(Session.user_id == user.id).distinct())).scalars())
     mine = await access.my_subject_ids(db, user)
+    chosen = await _student_subject_ids(db, user) if user.role == "student" else set()
     # what each subject teaches this week (its plan's current week), for the cards and "this week" on the home page
     now = {s.id: curriculum.week_of(s) for s in subjects}
     titles = {(w.subject_id, w.week): (w.title or "").strip() for w in (await db.execute(
@@ -76,7 +78,7 @@ async def list_subjects(db: AsyncSession = Depends(get_db), user: User = Depends
     out = []
     for s in subjects:
         out.append({**_subject_out(s, lang), "tasks": counts.get(s.id, 0), "done": done.get(s.id, 0),
-                    "generated": generated.get(s.id, 0), "teaches": s.id in mine,
+                    "generated": generated.get(s.id, 0), "teaches": s.id in mine, "chosen": s.id in chosen,
                     "practised": s.id in started or s.id in generated,
                     "week_title": titles.get((s.id, now[s.id]), "")})
     return {"subjects": out, "unsorted": counts.get(None, 0), "can_practice": True}
@@ -134,7 +136,19 @@ async def subject_detail(subject_id: uuid.UUID, db: AsyncSession = Depends(get_d
             # completed wins over a later restarted session
             if progress.get(sess.task_id, ("",))[0] != "completed":
                 progress[sess.task_id] = (sess.status, sess.current_step)
-    return {**_subject_out(s, lang), "tasks": [_task_item(t, lang, progress) for t in tasks],
+    # FocusLab: the sessions each task was given in (a task stays in the subject after its session ended, marked
+    # with the session's name, for practice)
+    in_sessions: dict = {}
+    if tasks:
+        rows = (await db.execute(select(FocusSessionTask.task_id, FocusSession)
+                                 .join(FocusSession, FocusSession.id == FocusSessionTask.session_id)
+                                 .where(FocusSession.subject_id == s.id, FocusSessionTask.task_id.in_([t.id for t in tasks]))
+                                 .order_by(FocusSession.created_at))).all()
+        for tid, fs in rows:
+            in_sessions.setdefault(tid, []).append({"id": str(fs.id), "title": fs.title, "active": fs.ended_at is None,
+                                                   "subject_id": str(s.id)})
+    return {**_subject_out(s, lang),
+            "tasks": [{**_task_item(t, lang, progress), "sessions": in_sessions.get(t.id, [])} for t in tasks],
             "generated": [_task_item(t, lang, progress) for t in mine], "plan": await _plan(db, s),
             "teachers": await _teachers(db, s), "teaches": teaches, "staff": teaches,
             "can_practice": True, "usage": await limits.usage(user)}
@@ -228,17 +242,34 @@ class MySubjectsIn(BaseModel):
     subject_ids: list[uuid.UUID] = Field(default_factory=list, max_length=200)
 
 
+async def _student_subject_ids(db: AsyncSession, user: User) -> set:
+    return set((await db.execute(select(StudentSubject.subject_id).where(StudentSubject.user_id == user.id))).scalars())
+
+
 @router.get("/me/subjects")
 async def my_subjects(db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
-    return {"subject_ids": [str(x) for x in await access.my_subject_ids(db, user)]}
+    """A teacher: the subjects they teach; a student: the subjects they take part in (FocusLab sessions)."""
+    ids = await _student_subject_ids(db, user) if user.role == "student" else await access.my_subject_ids(db, user)
+    return {"subject_ids": [str(x) for x in ids]}
 
 
 @router.put("/me/subjects")
 async def set_my_subjects(body: MySubjectsIn, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
-    if user.role != "teacher":
-        raise HTTPException(status_code=403, detail="Only teachers choose the subjects they teach")
     want = set(body.subject_ids)
     known = set((await db.execute(select(Subject.id).where(Subject.id.in_(want)))).scalars()) if want else set()
+    if user.role == "student":
+        if not known:
+            raise HTTPException(status_code=422, detail="auth.subjectsNeeded")
+        have = await _student_subject_ids(db, user)
+        for sid in have - known:
+            await db.execute(delete(StudentSubject).where(StudentSubject.user_id == user.id, StudentSubject.subject_id == sid))
+        for sid in known - have:
+            db.add(StudentSubject(user_id=user.id, subject_id=sid))
+        await db.commit()
+        await observability.activity("my_subjects", count=len(known))
+        return {"subject_ids": [str(x) for x in known]}
+    if user.role != "teacher":
+        raise HTTPException(status_code=403, detail="Only teachers choose the subjects they teach")
     have = await access.my_subject_ids(db, user)
     for sid in have - known:
         await db.execute(delete(SubjectTeacher).where(SubjectTeacher.user_id == user.id, SubjectTeacher.subject_id == sid))

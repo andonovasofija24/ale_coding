@@ -10,6 +10,7 @@ from app.models.user import User, UserAIKey
 from app.services import ai_config, observability
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login")
+CONFIRMING_PATHS = ("/auth/", "/profile", "/users/")
 
 
 async def get_current_user(request: Request, token: str = Depends(oauth2_scheme), db: AsyncSession = Depends(get_db)) -> User:
@@ -27,7 +28,15 @@ async def get_current_user(request: Request, token: str = Depends(oauth2_scheme)
     if row is None:
         raise credentials_exc
     user, own_key = row
+    # a password change (or reset) signs out every older session
+    if user.tokens_valid_after is not None and int(payload.get("ms") or 0) < int(user.tokens_valid_after.timestamp() * 1000):
+        raise credentials_exc
+    # Until the address is confirmed (the link in the e-mail) only the account itself, the profile basics and the
+    # confirming work.
+    if not user.email_verified and not request.url.path.startswith(CONFIRMING_PATHS):
+        raise HTTPException(status_code=403, detail="auth.confirmFirst")
     observability.set_context(user_id=user.id)
+
     # their own AI key, if they saved one — unless they chose the platform's key for this request (X-AI-Key: platform;
     # a teacher picks it in the app when preparing tasks)
     mine = ai_config.personal_from_row(own_key)

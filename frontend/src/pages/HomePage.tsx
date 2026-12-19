@@ -1,11 +1,12 @@
 import { useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowRight, BookMarked, CalendarRange, Check, Library, Plus, Search, Sparkles, X } from 'lucide-react'
+import { ArrowRight, BookMarked, CalendarRange, Check, ChevronDown, Library, Pencil, Plus, Search, Sparkles, Users, X } from 'lucide-react'
 import { sessionsApi, subjectsApi } from '../services/api'
 import { useAuth } from '../contexts/AuthContext'
 import { useLanguage } from '../i18n/LanguageContext'
 import { SubjectSummary } from '../types'
+import VerificationBanner from '../components/VerificationBanner'
 import AppHeader from '../components/AppHeader'
 import SubjectIcon from '../components/SubjectIcon'
 import AccessCard from '../components/AccessCard'
@@ -15,6 +16,7 @@ import Modal from '../components/Modal'
 import DailyQuiz from '../components/DailyQuiz'
 import ThisWeek from '../components/ThisWeek'
 import SemesterBar from '../components/SemesterBar'
+import FocusActive from '../components/FocusActive'
 
 interface Overview {
   continue: { task_id: string; title: string; language: string; completed_steps: number; total_steps: number; updated_at: string } | null
@@ -38,16 +40,21 @@ export default function HomePage() {
   const { data: subj } = useQuery<{ subjects: SubjectSummary[] }>({ queryKey: ['subjects'], queryFn: subjectsApi.list })
   const { data: ov } = useQuery<Overview>({ queryKey: ['home-overview'], queryFn: sessionsApi.overview, enabled: student })
   const subjects = subj?.subjects ?? []
-  const mine = useMemo(() => subjects.filter((s) => (teacher ? s.teaches : s.practised)), [subjects, teacher])
+  // a teacher: the subjects they teach; a student: the subjects they chose at sign-up (FocusLab) — shown first
+  const mine = useMemo(() => subjects.filter((s) => (teacher ? s.teaches : student ? s.chosen : s.practised)), [subjects, teacher, student])
+  const chosen = student ? mine : []
+  // a student sees only their subjects at first; the others (the whole catalogue as before) open on request
+  const [others, setOthers] = useState(() => { try { return localStorage.getItem('ale_home_others') === '1' } catch { return false } })
+  const toggleOthers = () => setOthers((o) => { try { localStorage.setItem('ale_home_others', o ? '0' : '1') } catch { /* private mode */ } return !o })
 
   const [mode, setMode] = useState<Mode | null>(null)
-  const current: Mode = mode ?? (mine.length ? 'mine' : 'tasks')
+  const current: Mode = mode ?? (mine.length && !student ? 'mine' : 'tasks')
   const [q, setQ] = useState('')
   const [newSubject, setNewSubject] = useState(false)
   const [choosing, setChoosing] = useState(false)
 
   const match = (s: SubjectSummary) => !q.trim() || `${s.name} ${s.name_en} ${s.code} ${s.finki_code ?? ''}`.toLowerCase().includes(q.trim().toLowerCase())
-  const inMode = (s: SubjectSummary, m: Mode) => m === 'all' ? true : m === 'mine' ? mine.includes(s) : m === 'tasks' ? s.tasks > 0
+  const inMode = (s: SubjectSummary, m: Mode) => (student && s.chosen) ? false : m === 'all' ? true : m === 'mine' ? mine.includes(s) : m === 'tasks' ? s.tasks > 0
     : m === 'elective' ? s.elective : String(s.semester) === m
   const shown = subjects.filter((s) => inMode(s, current) && match(s))
   const semView = SEMS.includes(current)
@@ -65,6 +72,7 @@ export default function HomePage() {
     <div className="min-h-screen bg-paper">
       <AppHeader />
       <main className="max-w-6xl mx-auto px-4 sm:px-6 py-8 sm:py-12">
+        <VerificationBanner />
         {/* ---- access card + console ---- */}
         <section className="grid lg:grid-cols-[minmax(0,26rem)_minmax(0,1fr)] gap-5 items-stretch">
           <AccessCard className="w-full max-w-[26rem] home-rise" name={user?.name ?? ''} role={roleLabel} avatarUrl={user?.avatar_url}
@@ -120,17 +128,48 @@ export default function HomePage() {
           </div>
         </section>
 
+        {/* ---- FocusLab sessions going on now in my subjects ---- */}
+        <FocusActive staff={!student} />
+
+        {/* ---- a student's own subjects (chosen at sign-up) ---- */}
+        {student && (
+          <section className="mt-8" aria-labelledby="my-subj-title" data-tour="my-subjects">
+            <div className="flex flex-wrap items-end gap-3">
+              <div className="mr-auto">
+                <h2 id="my-subj-title" className="text-[28px] font-extrabold tracking-tight leading-tight">{t('home.mySubjects')}</h2>
+                <p className="mt-1 text-sm text-ink-muted max-w-xl inline-flex items-center gap-1.5"><Users size={14} /> {t('home.mySubjectsHint')}</p>
+              </div>
+              <Link to="/profile" className="btn-secondary h-10"><Pencil size={14} /> {t('home.changeMine')}</Link>
+            </div>
+            {chosen.length === 0 ? (
+              <p className="mt-4 card px-5 py-6 text-center text-ink-muted">{t('home.noneChosen')}</p>
+            ) : (
+              <ul className="mt-4 grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                {chosen.map((x) => <li key={x.id}><SubjectCard s={x} student /></li>)}
+              </ul>
+            )}
+          </section>
+        )}
+
         {/* ---- today: a question to think about, and this week in my subjects ---- */}
         <section className="mt-8 grid lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)] gap-5 items-stretch" aria-label={t('home.today')}>
           <DailyQuiz />
           <ThisWeek subjects={weekSubjects} />
         </section>
 
-        {/* ---- the catalogue along the semesters ---- */}
-        <section className="mt-10" aria-labelledby="subj-title" data-tour="subjects">
+        {/* ---- the catalogue along the semesters (a student: the other subjects, on request) ---- */}
+        {student && (
+          <div className="mt-10 flex justify-center">
+            <button type="button" className="btn-secondary" onClick={toggleOthers} aria-expanded={others} aria-controls="subj-title">
+              <ChevronDown size={15} className={`transition-transform ${others ? 'rotate-180' : ''}`} />
+              {others ? t('home.hideOthers') : t('home.showOthers', { n: subjects.length - chosen.length })}
+            </button>
+          </div>
+        )}
+        {(!student || others) && <section className="mt-10" aria-labelledby="subj-title" data-tour="subjects">
           <div className="flex flex-wrap items-end gap-3">
             <div className="mr-auto">
-              <h2 id="subj-title" className="text-[28px] font-extrabold tracking-tight leading-tight">{t('subj.catalog')}</h2>
+              <h2 id="subj-title" className="text-[28px] font-extrabold tracking-tight leading-tight">{student ? t('home.otherSubjects') : t('subj.catalog')}</h2>
               <p className="mt-1 text-sm text-ink-muted max-w-xl">{teacher ? t('subj.catalogHintTeacher') : t('subj.catalogHintAll')}</p>
             </div>
             <label className="relative w-full sm:w-72">
@@ -143,7 +182,7 @@ export default function HomePage() {
 
           <div className="mt-4 card p-4 sm:p-5">
             <div className="flex flex-wrap gap-1.5 mb-4" role="group" aria-label={t('subj.semesterFilter')}>
-              {(['mine', 'tasks', 'all', 'elective'] as Mode[]).filter((m) => m !== 'mine' || mine.length).map((m) => (
+              {(['mine', 'tasks', 'all', 'elective'] as Mode[]).filter((m) => m !== 'mine' || (mine.length && !student)).map((m) => (
                 <button key={m} onClick={() => setMode(m)} aria-pressed={current === m}
                   className={`h-8 px-3 rounded-full text-[13px] font-semibold border-[1.5px] ${current === m ? 'bg-ink text-white border-ink' : 'bg-surface border-line-strong text-ink-soft hover:border-ink'}`}>
                   {t(m === 'mine' ? (teacher ? 'home.mode.teach' : 'home.mode.practised') : `home.mode.${m}` as any)}{' '}
@@ -154,7 +193,7 @@ export default function HomePage() {
             <ol className="relative grid grid-cols-4 sm:grid-cols-8 gap-y-4" aria-label={t('home.track')}>
               <span aria-hidden className="hidden sm:block absolute left-[6.25%] right-[6.25%] top-[19px] h-[3px] bg-ink/15 rounded" />
               {SEMS.map((n) => {
-                const list = subjects.filter((s) => String(s.semester) === n)
+                const list = subjects.filter((s) => String(s.semester) === n && !(student && s.chosen))
                 const tasks = list.reduce((a, s) => a + s.tasks, 0)
                 const done = list.reduce((a, s) => a + s.done, 0)
                 const on = current === n
@@ -185,7 +224,7 @@ export default function HomePage() {
               {shown.map((x) => <li key={x.id}><SubjectCard s={x} student={student} /></li>)}
             </ul>
           )}
-        </section>
+        </section>}
       </main>
 
       {newSubject && <SubjectForm subject={null} onClose={() => setNewSubject(false)} />}

@@ -12,6 +12,54 @@ export interface User {
   profile_complete?: boolean
   study_year?: number | null  // students
   title?: string              // teachers
+  subjects_chosen?: boolean   // a FINKI student chose the subjects they take part in
+  /** who they are and what is confirmed (backend core/verification.py) */
+  category?: Category
+  staff_position?: '' | 'professor' | 'assistant' | 'lab'
+  institution?: string
+  verification?: 'verified' | 'pending' | 'rejected' | 'unverified'
+  /** a password account has chosen its secret word (a forgotten password) */
+  recovery_set?: boolean
+  /** the address still waits for the link in the confirmation e-mail */
+  email_pending?: boolean
+  verification_reason?: string
+  document_pending?: boolean
+}
+
+export type Category = 'finki_staff' | 'finki_student' | 'external_student' | 'learner' | 'admin'
+
+/** What is written in an index (or an academy's course). The ЕМБГ is only compared with the picture, never kept. */
+export interface IndexData {
+  index_no?: string; embg?: string; parent_name?: string; birth_date?: string; birth_place?: string
+  citizenship?: string; program?: string; enrolled?: string; course?: string
+}
+
+export interface SignupConfig {
+  turnstile_site_key: string
+  personal_domains: string[]
+  student_domains: string[]
+  staff_domains: string[]
+  programmes: { code: string; name: string }[]
+  /** the platform sends e-mail: confirming the address, a forgotten password by link */
+  mail_enabled?: boolean
+}
+
+export interface VerificationItem {
+  id: string
+  kind: 'finki_index' | 'staff_doc' | 'other_index' | 'academy_doc'
+  status: 'pending' | 'approved' | 'rejected' | 'replaced'
+  reason: string
+  created_at: string
+  decided_at: string | null
+  claimed: Record<string, any>
+  ai_check: {
+    status?: string; error?: string; document_type?: string; institution?: string; is_finki?: boolean
+    has_stamp?: boolean; stamp_text?: string; has_photo?: boolean; has_signature?: boolean
+    tampering_signs?: string[]; fields?: Record<string, 'match' | 'mismatch' | 'unread'>; read?: Record<string, string>
+    problems?: string[]; recommendation?: 'approve' | 'review' | 'reject'; notes?: string
+  }
+  has_document: boolean
+  user: { id: string; name: string; email: string; category: Category; staff_position: string; institution: string }
 }
 
 export interface Profile {
@@ -67,6 +115,10 @@ export interface AdminUser {
   role: UserRole
   auth_provider: string
   created_at: string
+  category: Category
+  staff_position: string
+  institution: string
+  verification: 'verified' | 'pending' | 'rejected' | 'unverified'
 }
 
 export interface TestCase {
@@ -98,7 +150,15 @@ export interface Task {
   /** an AI practice task made for this student */
   generated?: boolean
   can_edit?: boolean   // the reader may edit it (its author, a teacher of its subject, the admin)
+  origin?: TaskOrigin           // staff: where it came from
+  replaced?: ReplacedTask[]     // staff: the duplicates it replaced
 }
+
+/** Where a task in the bank came from: written in the form / AI studio, imported from Moodle, or built into ALE. */
+export type TaskOrigin = 'created' | 'imported' | 'builtin'
+
+/** An older duplicate that was deleted when this task was added in its place. */
+export interface ReplacedTask { title: string; created_at: string | null; origin: TaskOrigin; replaced_at?: string }
 
 export interface TaskListItem {
   id: string
@@ -108,6 +168,24 @@ export interface TaskListItem {
   is_public?: boolean
   created_at: string
   subject_id?: string | null
+  origin?: TaskOrigin
+  replaced?: ReplacedTask[]
+  can_edit?: boolean   // the reader may change it (the admin, its author, a teacher of its subject)
+  /** a draft that is not finished: what it still lacks */
+  missing?: ('text' | 'solution' | 'tests' | 'viz')[]
+}
+
+/** A task in the bank with the same title or the same text as the one being added. */
+export interface DuplicateTask {
+  id: string
+  title: string
+  reason: 'title' | 'text'
+  language: string
+  subject_id: string | null
+  week: number | null
+  created_at: string | null
+  origin: TaskOrigin
+  can_delete: boolean   // the reader may delete it, to put the new task in its place
 }
 
 export interface SessionStep {
@@ -224,6 +302,8 @@ export interface ImportQuestion {
   test_cases: ImportTestCase[]
   warnings: string[]
   duplicate: boolean
+  duplicates: DuplicateTask[]       // the tasks in the bank it duplicates
+  duplicate_of: number | null       // an earlier question of the same file it duplicates
 }
 
 export interface ImportPreview {
@@ -354,8 +434,11 @@ export interface SubjectSummary extends Subject {
   tasks: number; done: number; generated: number
   teaches: boolean    // I teach it (teachers)
   practised: boolean  // I have practised in it
+  chosen?: boolean    // a student takes part in it (chosen at sign-up): shown first; FocusLab sessions
 }
-export interface SubjectTask { id: string; title: string; language: string; created_at: string; status: 'in_progress' | 'completed' | null; current_step: number | null; is_public: boolean; week: number | null }
+export interface SubjectTask { id: string; title: string; language: string; created_at: string; status: 'in_progress' | 'completed' | null; current_step: number | null; is_public: boolean; week: number | null
+  /** the FocusLab sessions it was given in (it stays in the subject after they end, for practice) */
+  sessions?: { id: string; title: string; active: boolean; subject_id: string }[] }
 /** One week of a subject's plan; state from today's date: done (taught), now, later. */
 export interface PlanWeek { week: number; title: string; topics: string; state: 'done' | 'now' | 'later' | null }
 /** The plan: 12 weeks in two parts, one per колоквиум (1–6: start_date … part1_end; 7–12: part2_start … part2_end). */
@@ -393,3 +476,67 @@ export interface LogPage {
   operations?: { operation: string; kind: string; count: number; errors: number }[]
   totals?: Record<string, number>
 }
+
+/** A student's solution of a task (services/scoring.py on the server): points 0–100 = tests (60) + similarity to the
+ *  model solution (30) + independence (10, −0.5 for each use of the AI tutor). */
+export interface Submission {
+  id: string
+  status: 'draft' | 'final'
+  code: string
+  updated_at: string | null
+  submitted_at: string | null
+  passed: number
+  total: number
+  similarity: number            // 0..1
+  ai_uses: number
+  help: Partial<Record<'plan' | 'check' | 'hint' | 'explain' | 'improve' | 'alternatives', number>>
+  viz_views: number
+  steps_done: number
+  steps_total: number
+  auto_score: number
+  parts: { tests?: number; similarity?: number; independence?: number }
+  score: number | null          // the points that count (the teacher's when changed); null for a draft
+  changed_by_teacher: boolean
+  score_note: string
+  scored_at: string | null
+  comparison: string
+  model_solution: string | null // only after confirming
+  session_id?: string | null     // handed in during a FocusLab session
+  shared?: boolean               // a teammate handed it in for the group
+  group?: string[]               // the group's names (the one who handed in first)
+  shared_with?: { name: string; email: string }[]   // right after confirming: the teammates who got it
+}
+
+export interface SolutionRow extends Partial<Omit<Submission, 'status' | 'code' | 'updated_at'>> {
+  student: { id: string; name: string; email: string }
+  status: 'draft' | 'final' | 'working'   // working: started with the tutor, nothing handed in
+  code: string
+  updated_at: string | null
+}
+
+export interface SolutionsView {
+  task: { id: string; title: string; language: string; week: number | null; model_solution: string
+          subject: { id: string; code: string; name: string } | null }
+  rules: { tests: number; similarity: number; independence: number; per_ai_use: number }
+  solutions: SolutionRow[]
+  summary: { final: number; drafts: number; working: number; average: number | null }
+}
+
+/** FocusLab: a session of a subject held in class, with tasks from the bank. */
+export interface FocusSummary {
+  id: string; subject_id: string; title: string; note: string; created_at: string; ended_at: string | null
+  active: boolean; tasks: number; participants: number; joined: boolean; teacher: string
+  task_ids?: string[]
+  subject?: { id: string; code: string; name: string; icon: string; color: string }
+}
+export interface FocusTaskItem {
+  id: string; title: string; language: string; status: 'draft' | 'final' | null; score: number | null; shared: boolean; group: string[]
+}
+export interface FocusPersonTask { task_id: string; status: 'draft' | 'final' | null; passed: number; total: number; score: number | null; shared: boolean; solution_id: string | null }
+export interface FocusDetail extends FocusSummary {
+  staff: boolean; task_list: FocusTaskItem[]
+  people?: { id: string; name: string; email: string; joined_at: string; via: string; tasks: FocusPersonTask[] }[]
+}
+export interface Teammate { email: string; name: string; ok: boolean; reason: null | 'noAccount' | 'self' | 'notStudent' | 'notRegistered' | 'handedIn' }
+export const RECOVERY_QUESTIONS = ['hobby', 'pet', 'book', 'subject', 'place', 'person', 'other'] as const
+export interface SignupSubject { id: string; code: string; name: string; name_en: string; semester: number | null; elective: boolean; icon: string; color: string }

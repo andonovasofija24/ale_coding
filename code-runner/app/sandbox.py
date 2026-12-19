@@ -27,6 +27,8 @@ import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 
+from app import seccomp_filter
+
 WORKERS = max(1, int(os.getenv("RUNNER_WORKERS", "4")))
 QUEUE_TIMEOUT = float(os.getenv("RUNNER_QUEUE_TIMEOUT", "60"))  # seconds a submission may wait for a slot
 BASE_UID = int(os.getenv("SANDBOX_BASE_UID", "10000"))
@@ -51,12 +53,17 @@ class Limits:
     file_bytes: int
     processes: int = 64
     open_files: int = 256
+    filtered: bool = False    # the student's program itself (not the compiler): the system-call filter applies
 
 
 COMPILE_LIMITS = Limits(cpu_seconds=30, memory_bytes=1024 * MB, file_bytes=64 * MB)
-RUN_LIMITS = Limits(cpu_seconds=6, memory_bytes=512 * MB, file_bytes=OUTPUT_LIMIT)
+RUN_LIMITS = Limits(cpu_seconds=6, memory_bytes=512 * MB, file_bytes=OUTPUT_LIMIT, filtered=True)
 JVM_COMPILE_LIMITS = Limits(cpu_seconds=30, memory_bytes=None, file_bytes=64 * MB)
-JVM_RUN_LIMITS = Limits(cpu_seconds=6, memory_bytes=None, file_bytes=OUTPUT_LIMIT)
+JVM_RUN_LIMITS = Limits(cpu_seconds=6, memory_bytes=None, file_bytes=OUTPUT_LIMIT, filtered=True)
+# `flutter test` compiles the test together with the Flutter framework and talks to the test engine over a local
+# socket: more threads, files and time, and no system-call filter (it needs TCP on localhost; the container has no
+# internet either way). Wall-clock time: languages.FLUTTER_RUN_TIMEOUT.
+FLUTTER_LIMITS = Limits(cpu_seconds=240, memory_bytes=None, file_bytes=512 * MB, processes=512, open_files=4096)
 
 
 # ---------------------------------------------------------------------------
@@ -71,7 +78,8 @@ _lock = threading.Lock()
 
 
 def stats() -> dict:
-    return {"workers": WORKERS, "busy": WORKERS - _free.qsize(), "waiting": _waiting, "isolated": SWITCH_USER}
+    return {"workers": WORKERS, "busy": WORKERS - _free.qsize(), "waiting": _waiting, "isolated": SWITCH_USER,
+            "syscall_filter": seccomp_filter.active()}
 
 
 @dataclass
@@ -168,6 +176,16 @@ def _preexec(limits: Limits):
         resource.setrlimit(resource.RLIMIT_NOFILE, (limits.open_files, limits.open_files))
         if SWITCH_USER:  # per-user limit; only meaningful for the slot user (root ignores it)
             resource.setrlimit(resource.RLIMIT_NPROC, (limits.processes, limits.processes))
+        # no locked memory, no POSIX message queues: nothing a task needs, both usable to exhaust the kernel
+        resource.setrlimit(resource.RLIMIT_MEMLOCK, (0, 0))
+        resource.setrlimit(resource.RLIMIT_MSGQUEUE, (0, 0))
+        os.umask(0o077)   # what it writes stays private to its slot
+        try:
+            os.nice(5)    # below the runner itself: the runner stays responsive (and kills on time) under load
+        except OSError:
+            pass
+        if limits.filtered:
+            seccomp_filter.apply()   # last: no network sockets, no escape interfaces (see seccomp_filter.py)
     return apply
 
 

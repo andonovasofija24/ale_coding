@@ -9,6 +9,7 @@ import AppHeader from '../../components/AppHeader'
 import AdminNav from '../../components/AdminNav'
 
 const ROLES: UserRole[] = ['student', 'teacher', 'admin']
+const CATEGORIES = ['finki_staff', 'finki_student', 'external_student', 'learner']
 
 /** Admin: every account and its type (student / teacher / admin). What a teacher may do is ticked per subject. */
 export default function AdminUsersPage() {
@@ -16,10 +17,10 @@ export default function AdminUsersPage() {
   const { user: me } = useAuth()
   const qc = useQueryClient()
   const [q, setQ] = useState('')
-  const [role, setRole] = useState<string>('')
+  const [category, setCategory] = useState<string>('')
   const [error, setError] = useState('')
-  const { data, isLoading } = useQuery<{ total: number; users: AdminUser[]; by_role: Record<string, number> }>({
-    queryKey: ['admin-users', q, role], queryFn: () => usersApi.list({ q, role: role || undefined }), placeholderData: (p) => p,
+  const { data, isLoading } = useQuery<{ total: number; users: AdminUser[]; by_role: Record<string, number>; by_category: Record<string, number> }>({
+    queryKey: ['admin-users', q, category], queryFn: () => usersApi.list({ q, category: category || undefined }), placeholderData: (p) => p,
   })
 
   const change = async (u: AdminUser, r: UserRole) => {
@@ -32,7 +33,7 @@ export default function AdminUsersPage() {
     }
   }
 
-  const counts = data?.by_role ?? {}
+  const counts = data?.by_category ?? {}
   const all = Object.values(counts).reduce((a, b) => a + b, 0)
 
   return (
@@ -48,12 +49,12 @@ export default function AdminUsersPage() {
             <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-ink-faint" />
             <input className="input pl-9" value={q} onChange={(e) => setQ(e.target.value)} placeholder={t('users.search')} aria-label={t('users.search')} />
           </div>
-          <div role="group" aria-label={t('users.role')} className="flex flex-wrap gap-1.5 text-[13px] font-semibold">
-            {['', ...ROLES].map((r) => (
-              <button key={r || 'all'} onClick={() => setRole(r)} aria-pressed={role === r}
-                className={`h-8 px-3 rounded-full border transition-colors ${role === r ? 'bg-ink border-ink text-white' : 'bg-surface border-line text-ink-muted hover:text-ink'}`}>
-                {r ? t(`role.${r}` as any) : t('tasks.filterAll')}
-                <span className={`ml-1.5 tabular-nums ${role === r ? 'text-white/60' : 'text-ink-faint'}`}>{r ? counts[r] ?? 0 : all}</span>
+          <div role="group" aria-label={t('users.group')} className="flex flex-wrap gap-1.5 text-[13px] font-semibold">
+            {['', ...CATEGORIES].map((r) => (
+              <button key={r || 'all'} onClick={() => setCategory(r)} aria-pressed={category === r}
+                className={`h-8 px-3 rounded-full border transition-colors ${category === r ? 'bg-ink border-ink text-white' : 'bg-surface border-line text-ink-muted hover:text-ink'}`}>
+                {r ? t(`users.cat.${r}` as any) : t('tasks.filterAll')}
+                <span className={`ml-1.5 tabular-nums ${category === r ? 'text-white/60' : 'text-ink-faint'}`}>{r ? counts[r] ?? 0 : all}</span>
               </button>
             ))}
           </div>
@@ -69,6 +70,7 @@ export default function AdminUsersPage() {
               <thead>
                 <tr className="text-left text-[12px] text-ink-muted border-b border-line-soft">
                   <th className="px-4 py-2.5 font-semibold">{t('course.name')}</th>
+                  <th className="px-4 py-2.5 font-semibold">{t('users.group')}</th>
                   <th className="px-4 py-2.5 font-semibold">{t('users.signIn')}</th>
                   <th className="px-4 py-2.5 font-semibold">{t('users.since')}</th>
                   <th className="px-4 py-2.5 font-semibold">{t('users.role')}</th>
@@ -81,6 +83,12 @@ export default function AdminUsersPage() {
                       <p className="font-medium">{u.name}</p>
                       <p className="text-[12px] text-ink-muted">{u.email}</p>
                     </td>
+                    <td className="px-4 py-2.5 text-[13px]">
+                      <p className="font-medium">{t(`users.cat.${u.category}` as any)}{u.staff_position ? ` · ${t(`su.role.${u.staff_position}` as any)}` : ''}</p>
+                      {u.institution && <p className="text-[12px] text-ink-muted">{u.institution}</p>}
+                      <span className={`mt-0.5 inline-block rounded-full px-2 py-0.5 text-[11px] font-bold ${u.verification === 'verified' ? 'bg-ok-soft text-ok' : u.verification === 'rejected' ? 'bg-bad-soft text-bad' : 'bg-paper text-ink-soft border border-line'}`}>
+                        {t(`vf.state.${u.verification}` as any)}</span>
+                    </td>
                     <td className="px-4 py-2.5 text-[13px] text-ink-soft">{u.auth_provider === 'microsoft' ? 'Microsoft' : t('users.password')}</td>
                     <td className="px-4 py-2.5 text-[13px] text-ink-muted">{formatDate(u.created_at)}</td>
                     <td className="px-4 py-2.5">
@@ -92,7 +100,7 @@ export default function AdminUsersPage() {
                   </tr>
                 ))}
                 {data && data.users.length === 0 && (
-                  <tr><td colSpan={4} className="px-4 py-8 text-center text-ink-muted">{t('users.none')}</td></tr>
+                  <tr><td colSpan={5} className="px-4 py-8 text-center text-ink-muted">{t('users.none')}</td></tr>
                 )}
               </tbody>
             </table>

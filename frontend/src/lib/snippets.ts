@@ -8,6 +8,8 @@ export const SNIPPETS: Record<string, string[]> = {
   typescript: ['type Point = { x: number; y: number }', 'function id<T>(x: T): T { return x }', 'interface Node { next?: Node }'],
   csharp: ['var evens = xs.Where(x => x % 2 == 0);', 'public record Point(int X, int Y);', 'Console.WriteLine($"{name}");'],
   kotlin: ['fun greet(n: String) = "Hello, $n!"', 'val xs = listOf(1, 2, 3).map { it * 2 }', 'data class User(val id: Int)'],
+  dart: ['final xs = [1, 2, 3].map((x) => x * 2);', 'Future<int> load() async => 42;', 'class Point { final int x, y; const Point(this.x, this.y); }'],
+  flutter: ['setState(() => count++);', 'ElevatedButton(onPressed: add, child: Text(\'+\'))', 'Column(children: [Text(title), const Spacer()])'],
   php: ['$xs = array_map(fn($x) => $x * 2, $xs);', 'echo "Hello, {$name}!";', 'function sum(array $a): int'],
   sql: ['SELECT name, COUNT(*)\nFROM students\nGROUP BY name;', 'JOIN grades g ON g.sid = s.id', 'WHERE mark >= 6\nORDER BY avg DESC'],
   postgresql: ['CREATE INDEX ON grades (sid);', 'SELECT * FROM t\nLIMIT 10 OFFSET 20;', 'WITH RECURSIVE tree AS (…)'],

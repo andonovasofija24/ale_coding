@@ -179,7 +179,8 @@ async def sso_callback(request: Request, db: AsyncSession = Depends(get_db)):
             return _fail("domain")
         user = User(email=email, name=(claims.get("name") or email.split("@")[0])[:255],
                     password_hash="!microsoft",  # not a valid hash: password login is impossible
-                    role=kind, auth_provider="microsoft")
+                    role=kind, auth_provider="microsoft", verification="verified",
+                    category="finki_student" if kind == "student" else "finki_staff")
         db.add(user)
         await db.commit()    # the basics (picture, year / title) are asked for in the app before anything else
         await db.refresh(user)

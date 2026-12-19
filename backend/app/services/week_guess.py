@@ -70,7 +70,7 @@ CONCEPTS = [
 
 
 # Which concepts mean something in which kind of task (an HTML class="…" is no OOP class, label for="…" no loop).
-CODE = {"c", "cpp", "java", "python", "csharp", "kotlin", "javascript", "typescript"}
+CODE = {"c", "cpp", "java", "python", "csharp", "kotlin", "dart", "flutter", "javascript", "typescript"}
 ONLY = {
     "web": {"CSS Grid", "Flexbox", "респонзивност", "форми", "JavaScript и DOM"},
     "sql": {"JOIN", "групирање", "подпрашања"},

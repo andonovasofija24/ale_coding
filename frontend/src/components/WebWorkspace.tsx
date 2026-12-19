@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import Editor from '@monaco-editor/react'
+import Editor, { useMonaco } from '@monaco-editor/react'
 import { FileCode2, Monitor, Paintbrush, RefreshCw, Smartphone, Braces, ExternalLink } from 'lucide-react'
 import { defineAleTheme, editorTheme } from './editorTheme'
+import { AUTO_INDENT_OPTIONS } from '../lib/autoIndent'
 import { useLanguage } from '../i18n/LanguageContext'
 import { joinBundle, monacoLanguage, previewDocument, splitBundle, WebFile } from '../lib/web'
 
@@ -14,6 +15,7 @@ const EDITOR_OPTIONS = {
   scrollBeyondLastLine: false,
   wordWrap: 'on' as const,
   tabSize: 2,
+  ...AUTO_INDENT_OPTIONS,
   automaticLayout: true,
   padding: { top: 16, bottom: 16 },
   renderLineHighlight: 'all' as const,
@@ -24,12 +26,21 @@ const EDITOR_OPTIONS = {
 const icon = (name: string) =>
   name.endsWith('.css') ? <Paintbrush size={13} /> : name.endsWith('.js') ? <Braces size={13} /> : <FileCode2 size={13} />
 
+let editorCount = 0
+
 /** HTML/CSS/JS editor: one tab per file; the files are kept together in `code` (see lib/web.ts). */
 export function WebEditor({ code, onChange, readOnly = false, onMount, height }: {
   code: string; onChange?: (v: string) => void; readOnly?: boolean; onMount?: (editor: any, monaco: any) => void; height?: string
 }) {
   const files = useMemo(() => splitBundle(code), [code])
   const [active, setActive] = useState('index.html')
+  // Each editor has its own Monaco models: with a shared path two editors on one page (the starter code and the
+  // model solution) would edit the same text, and a later page could open with the text of an earlier one.
+  const [uid] = useState(() => ++editorCount)
+  const monaco = useMonaco()
+  useEffect(() => () => {   // this editor's models go with it (after the editor itself is gone)
+    setTimeout(() => monaco?.editor.getModels().filter((m) => m.uri.path.startsWith(`/ale-web-${uid}/`)).forEach((m) => m.dispose()), 0)
+  }, [monaco, uid])
   const current = files.find((f) => f.name === active) ?? files[0]
 
   const update = (content: string) => {
@@ -51,7 +62,7 @@ export function WebEditor({ code, onChange, readOnly = false, onMount, height }:
       </div>
       <div className="flex-1 min-h-0" style={height ? { height } : undefined}>
         <Editor
-          path={`ale-web/${current.name}`}
+          path={`ale-web-${uid}/${current.name}`}
           language={monacoLanguage(current.name)}
           value={current.content}
           onChange={(v) => update(v ?? '')}
@@ -71,6 +82,8 @@ export function WebPreview({ code, initialMode = 'fit', hint = true }: { code: s
   const [doc, setDoc] = useState(() => previewDocument(splitBundle(code)))
   const [mode, setMode] = useState<'fit' | 'phone' | 'desktop'>(initialMode)
   const [nonce, setNonce] = useState(0)
+  // auto: the page follows the code as you type; off: it changes only with "Refresh" (handy for scripts that run once)
+  const [auto, setAuto] = useState(() => { try { return localStorage.getItem('ale-web-auto') !== '0' } catch { return true } })
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
   // The page is laid out at a real screen width (1280 px or a 375 px phone) and scaled down to fit the panel,
   // so media queries work as on a real screen.
@@ -87,10 +100,21 @@ export function WebPreview({ code, initialMode = 'fit', hint = true }: { code: s
   const scale = Math.min(1, boxSize.w / target)
 
   useEffect(() => {
+    if (!auto) return
     if (timer.current) clearTimeout(timer.current)
     timer.current = setTimeout(() => setDoc(previewDocument(splitBundle(code))), 500)
     return () => { if (timer.current) clearTimeout(timer.current) }
-  }, [code])
+  }, [code, auto])
+  const stale = !auto && doc !== previewDocument(splitBundle(code))
+  // like the browser's refresh: the latest code, loaded from scratch (scripts run again, inputs are emptied)
+  const refresh = () => {
+    if (timer.current) clearTimeout(timer.current)
+    const fresh = previewDocument(splitBundle(code))
+    setDoc(fresh)
+    setNonce((n) => n + 1)
+    if (win.current && !win.current.closed) showInWindow(win.current, fresh, t('web.windowTitle'), true)
+  }
+  const toggleAuto = () => setAuto((a) => { try { localStorage.setItem('ale-web-auto', a ? '0' : '1') } catch { /* ignore */ } return !a })
 
   // The page in its own window, as in an IDE: it follows the code while the window is open.
   const win = useRef<Window | null>(null)
@@ -108,7 +132,7 @@ export function WebPreview({ code, initialMode = 'fit', hint = true }: { code: s
 
   return (
     <div className="flex flex-col h-full min-h-[22rem]">
-      <div className="flex items-center gap-1 pb-2">
+      <div className="flex flex-wrap items-center gap-1 pb-2">
         <div className="inline-flex rounded-md border border-line p-0.5" role="radiogroup" aria-label={t('web.size')}>
           {(['fit', 'phone', 'desktop'] as const).map((m) => (
             <button key={m} role="radio" aria-checked={mode === m} onClick={() => setMode(m)} title={t(`web.mode.${m}` as any)}
@@ -118,7 +142,12 @@ export function WebPreview({ code, initialMode = 'fit', hint = true }: { code: s
           ))}
         </div>
         <span className="flex-1" />
-        <button className="btn-ghost btn-sm h-7 px-2" onClick={() => setNonce((n) => n + 1)} title={t('web.reload')} aria-label={t('web.reload')}><RefreshCw size={13} /></button>
+        <label className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-ink-muted cursor-pointer mr-1" title={t('web.autoHint')}>
+          <input type="checkbox" className="accent-cobalt" checked={auto} onChange={toggleAuto} /> {t('web.auto')}
+        </label>
+        <button className={`btn-sm h-7 px-2.5 gap-1 text-[12px] ${stale ? 'btn-primary' : 'btn-secondary'}`} onClick={refresh} title={t('web.refreshHint')}>
+          <RefreshCw size={13} /> {t('web.refresh')}
+        </button>
         <button className="btn-ghost btn-sm h-7 px-2 gap-1 text-[12px]" onClick={openWindow} title={t('web.openWindowHint')}>
           <ExternalLink size={13} /> {t('web.openWindow')}
         </button>
@@ -140,7 +169,7 @@ export function WebPreview({ code, initialMode = 'fit', hint = true }: { code: s
  * same sandbox as the preview (no access to the app, its login or the network), at the window's full size, so media
  * queries follow the window. A later call swaps the page in place (the window keeps its size and position).
  */
-function showInWindow(w: Window, doc: string, title: string) {
+function showInWindow(w: Window, doc: string, title: string, reload = false) {
   try {
     let frame = w.document.getElementById('ale-page') as HTMLIFrameElement | null
     if (!frame) {
@@ -152,6 +181,7 @@ function showInWindow(w: Window, doc: string, title: string) {
       w.document.title = title
       frame = w.document.getElementById('ale-page') as HTMLIFrameElement
     }
+    if (reload && frame.srcdoc === doc) frame.srcdoc = ''   // the same text again would not reload the page
     frame.srcdoc = doc
   } catch { /* the window was closed meanwhile */ }
 }

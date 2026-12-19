@@ -23,6 +23,30 @@ class Settings(BaseSettings):
     # admin gives them a subject); other e-mails may not sign up. Comma-separated, exact domains.
     STUDENT_EMAIL_DOMAINS: str = "students.finki.ukim.mk"
     TEACHER_EMAIL_DOMAINS: str = "finki.ukim.mk"
+    # Personal e-mail providers anyone may sign up with (then FINKI membership is proved separately: the faculty e-mail
+    # or a document). Comma-separated, exact domains.
+    PERSONAL_EMAIL_DOMAINS: str = "gmail.com,googlemail.com,yahoo.com,ymail.com"
+
+    # E-mail from the platform (confirming the address at sign-up, a link for a forgotten password). Any SMTP account:
+    # e.g. a Gmail account made for the platform with an *app password* (Google account > Security > 2-Step
+    # Verification > App passwords). Empty SMTP_HOST = no e-mail: accounts are confirmed at once and only the secret
+    # word resets a password.
+    SMTP_HOST: str = ""
+    SMTP_PORT: int = 587
+    SMTP_SECURITY: str = "starttls"      # starttls (587) | ssl (465) | none
+    SMTP_USER: str = ""
+    SMTP_PASSWORD: str = ""
+    MAIL_FROM: str = ""                  # the sender's address (Gmail: the same as SMTP_USER)
+    MAIL_FROM_NAME: str = "ALE Admin"
+    # Where the links in the e-mails lead. FRONTEND_URL when it is a real address; while the app runs on a laptop,
+    # the public address of the tunnel (docker compose --profile public: Cloudflare quick tunnel) is found by itself.
+    TUNNEL_METRICS_URL: str = ""         # e.g. http://tunnel:2000 (set in docker-compose.yml)
+
+    # "I am not a robot" (Cloudflare Turnstile) at sign-up. Empty = not asked.
+    TURNSTILE_SITE_KEY: str = ""
+    TURNSTILE_SECRET_KEY: str = ""
+    # Approve a document by itself when the AI found everything matching (otherwise the admin always decides)
+    AUTO_APPROVE_DOCUMENTS: bool = False
 
     # Sign in with Microsoft (faculty accounts). Off unless MS_CLIENT_ID and MS_CLIENT_SECRET are set.
     MS_CLIENT_ID: str = ""

@@ -1,5 +1,5 @@
 import { NavLink } from 'react-router-dom'
-import { FileCode2, Cpu, Activity, Users, ScrollText } from 'lucide-react'
+import { FileCode2, Cpu, Activity, Users, ScrollText, BadgeCheck } from 'lucide-react'
 import { useLanguage } from '../i18n/LanguageContext'
 import { useAuth } from '../contexts/AuthContext'
 
@@ -13,6 +13,7 @@ export default function AdminNav() {
     { to: '/admin/tasks', label: t('adminNav.tasks'), icon: <FileCode2 size={15} />, end: false },
     ...(admin ? [
       { to: '/admin/users', label: t('adminNav.users'), icon: <Users size={15} />, end: true },
+      { to: '/admin/verifications', label: t('adminNav.verifications'), icon: <BadgeCheck size={15} />, end: true },
       { to: '/admin/ai', label: t('adminNav.ai'), icon: <Cpu size={15} />, end: true },
       { to: '/admin/logs', label: t('adminNav.logs'), icon: <ScrollText size={15} />, end: true },
       { to: '/admin/monitoring', label: t('adminNav.monitoring'), icon: <Activity size={15} />, end: true },

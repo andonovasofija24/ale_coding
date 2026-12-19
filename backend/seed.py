@@ -1190,13 +1190,13 @@ async def merge_finki_catalogue(db, have: dict):
 async def seed_subjects(db):
     """FINKI subjects (app/data/subjects.py), added the first time (later the admin edits them); tasks without a
     subject get the one for their language. Courses are never changed."""
-    from app.data.subjects import SUBJECTS, DEFAULT_FOR
+    from app.data.subjects import SUBJECTS, DEFAULT_FOR, ELECTIVE
     from app.models.task import Subject
     have = {x.code: x for x in (await db.execute(select(Subject))).scalars()}
     if not have:
         for pos, (code, name, name_en, sem, langs, icon, color) in enumerate(SUBJECTS):
             have[code] = Subject(id=uuid.uuid4(), code=code, name=name, name_en=name_en, semester=sem, languages=langs,
-                                 icon=icon, color=color, position=pos, elective=sem is None)
+                                 icon=icon, color=color, position=pos, elective=sem is None or code in ELECTIVE)
             db.add(have[code])
         await db.flush()
     await merge_finki_catalogue(db, have)
@@ -1218,7 +1218,7 @@ async def seed():
                 email=settings.FIRST_ADMIN_EMAIL,
                 password_hash=hash_password(settings.FIRST_ADMIN_PASSWORD),
                 name=settings.FIRST_ADMIN_NAME,
-                role="admin",
+                role="admin", category="admin", verification="verified",
             )
             db.add(admin)
             await db.flush()
@@ -1228,10 +1228,18 @@ async def seed():
         from app.models.task import Subject
         subject_ids = {x.code: x.id for x in (await db.execute(select(Subject))).scalars()}
 
-        # Sample tasks
+        # Sample tasks — not again when the bank already has the same title or text (also when a teacher replaced the
+        # built-in task with their own duplicate: services/duplicates.py)
+        from app.services import duplicates
+        in_bank = await duplicates.bank(db)
+        replaced_titles = {duplicates.norm(r.get("title", "")) for t in in_bank for r in (t.replaced or [])}
+        builtin_titles = {x["title"] for x in SAMPLE_TASKS}
+        for t in in_bank:   # the built-in tasks added before tasks had an origin
+            if t.origin == "created" and t.created_by == admin.id and t.title in builtin_titles:
+                t.origin = "builtin"
         for task_data in SAMPLE_TASKS:
-            existing = (await db.execute(select(Task).where(Task.title == task_data["title"]))).scalars().first()
-            if existing:
+            if duplicates.norm(task_data["title"]) in replaced_titles or duplicates.match(
+                    in_bank, task_data["title"], task_data["description"], task_data.get("translations")):
                 continue
 
             model_solution, test_cases = task_data["model_solution"], task_data["test_cases"]
@@ -1245,6 +1253,7 @@ async def seed():
                 model_solution=model_solution,
                 language=task_data["language"],
                 created_by=admin.id,
+                origin="builtin",
                 content_lang=task_data.get("content_lang", "en"),
                 translations=task_data.get("translations") or ({"mk": MK[task_data["title"]]} if task_data["title"] in MK else {}),
                 subject_id=subject_ids.get(task_data.get("subject")),
@@ -1252,6 +1261,7 @@ async def seed():
             )
             db.add(task)
             await db.flush()
+            in_bank.append(task)
 
             for tc_data in test_cases:
                 tc = TestCase(
@@ -1267,6 +1277,21 @@ async def seed():
                 db.add(tc)
 
             print(f"Created task: {task.title}")
+
+        # Repair: the task form's two HTML/CSS editors (starter code and model solution) once shared one editor model,
+        # so saving could copy one into the other. A built-in task whose starter code became its model solution (or
+        # the other way round) gets the original part back; what a teacher really changed is kept.
+        by_title = {x["title"]: x for x in SAMPLE_TASKS}
+        for t in in_bank:
+            d = by_title.get(t.title) if t.origin == "builtin" else None
+            if d is None or d["model_solution"].startswith("@diagram:") or d["starter_code"].strip() == d["model_solution"].strip():
+                continue
+            if (t.starter_code or "").strip() == (t.model_solution or "").strip():
+                if t.model_solution.strip() == d["starter_code"].strip():
+                    t.model_solution = d["model_solution"]       # both became the empty starting page
+                else:
+                    t.starter_code = d["starter_code"]           # both became the (possibly corrected) solution
+                print(f"Repaired starter / model solution: {t.title}")
 
         await seed_subjects(db)
         await db.flush()

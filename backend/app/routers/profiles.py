@@ -15,6 +15,7 @@ Routes
   GET /users/{id}/avatar?v=&s=     the picture (signed link, so <img> works without the login token)
 """
 import uuid
+from datetime import datetime
 from typing import Optional
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
@@ -26,9 +27,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import get_current_user
 from app.core import passwords
-from app.core.security import avatar_signature, avatar_url, hash_password, verify_password
+from app.core.security import avatar_signature, avatar_url, create_access_token, hash_password, verify_password
 from app.database import get_db
-from app.core import accounts
+from app.core import accounts, recovery
+from app.schemas.user import RecoverySetIn
+from app.services import observability
 from app.models.task import Subject, SubjectTeacher
 from app.models.user import User, UserProfile
 
@@ -84,7 +87,8 @@ async def my_profile(db: AsyncSession = Depends(get_db), user: User = Depends(ge
     out = _out(user, p, email=True)
     out.update({"show_email": p.show_email if p else True, "auth_provider": user.auth_provider, "email": user.email,
                 "study_year": p.study_year if p else None, "title": p.title if p else "",
-                "profile_complete": await accounts.profile_complete(db, user)})
+                "profile_complete": await accounts.profile_complete(db, user),
+                "recovery_question": user.recovery_question if user.recovery_answer_hash else ""})
     if user.role == "teacher":
         out["subjects"] = await _teaches(db, user)
     return out
@@ -135,7 +139,7 @@ async def delete_avatar(db: AsyncSession = Depends(get_db), user: User = Depends
     await db.commit()
 
 
-@router.post("/profile/password", status_code=204)
+@router.post("/profile/password")
 async def change_password(body: PasswordIn, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
     if user.auth_provider != "password":
         raise HTTPException(status_code=400, detail="Use Microsoft sign-in")
@@ -145,7 +149,9 @@ async def change_password(body: PasswordIn, db: AsyncSession = Depends(get_db), 
     if user.role != "admin" and passwords.problems(body.new, user.email, user.name):
         raise HTTPException(status_code=422, detail="auth.weakPassword")
     user.password_hash = await run_in_threadpool(hash_password, body.new)
+    user.tokens_valid_after = datetime.utcnow()   # signed out everywhere else; this browser gets a new token
     await db.commit()
+    return {"access_token": create_access_token({"sub": str(user.id)})}
 
 
 @router.get("/users/{user_id}/profile")
@@ -175,3 +181,18 @@ async def avatar(user_id: uuid.UUID, v: int = Query(...), s: str = Query(...), d
     # the version is in the link, so a new picture gets a new link: cache this one for a long time
     return Response(content=row[0], media_type=row[1], headers={
         "Cache-Control": "private, max-age=604800, immutable", "X-Content-Type-Options": "nosniff"})
+
+
+@router.put("/profile/recovery", status_code=204)
+async def set_recovery(body: RecoverySetIn, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    """Set (or change) the secret word for a forgotten password. Changing an existing one asks for the password."""
+    if user.auth_provider != "password":
+        raise HTTPException(status_code=400, detail="Use Microsoft sign-in")
+    if user.recovery_answer_hash and not await run_in_threadpool(verify_password, body.current_password, user.password_hash):
+        raise HTTPException(status_code=400, detail="Current password is wrong")
+    if not recovery.valid(body.question, body.answer):
+        raise HTTPException(status_code=422, detail="auth.recoveryNeeded")
+    user.recovery_question = body.question
+    user.recovery_answer_hash = await run_in_threadpool(hash_password, recovery.normalize(body.answer))
+    await db.commit()
+    await observability.activity("recovery_set")

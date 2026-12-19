@@ -18,6 +18,11 @@ export interface TourStep {
   path?: string
   /** a lucide icon name for the card */
   icon?: string
+  /** a picture of how it looks (public/tour/…), for what the person can't see yet — e.g. a FocusLab session before
+   *  they have opened one. The card is then wider and in the middle. */
+  image?: string
+  /** the line under the picture (i18n key); default: tour.example */
+  caption?: string
 }
 
 const profileSteps = (staff: boolean): TourStep[] => [
@@ -32,7 +37,10 @@ export const TOURS: Record<string, TourStep[]> = {
     { key: 'navSubjects', target: 'nav-courses', path: '/', icon: 'cap' },
     { key: 'console', target: 'home-console', path: '/', icon: 'terminal' },
     { key: 'catalog', target: 'subjects', path: '/', icon: 'library' },
+    { key: 'focusStudentHome', icon: 'radio', image: '/tour/focus-student-home.webp', caption: 'tour.exampleStudent' },
+    { key: 'focusStudentSession', icon: 'radio', image: '/tour/focus-student-session.webp', caption: 'tour.exampleStudent' },
     { key: 'aiAllowance', icon: 'sparkles' },
+    { key: 'finishStudent', icon: 'flag' },
     ...profileSteps(false),
     { key: 'language', target: 'lang-switch', icon: 'languages' },
     { key: 'help', target: 'help', icon: 'compass' },
@@ -50,6 +58,16 @@ export const TOURS: Record<string, TourStep[]> = {
     { key: 'studioSteps', target: 'studio-steps', path: '/admin/tasks/new', icon: 'route' },
     { key: 'studentView', target: 'task-preview', path: '/admin/tasks/new', icon: 'eye' },
     { key: 'bank', target: 'nav-bank', icon: 'book' },
+    // two ways to a task: Subjects -> the students' solutions; the task bank -> changing the task (own subjects only)
+    { key: 'subjectsVsBank', icon: 'route' },
+    { key: 'bankEdit', icon: 'settings' },
+    { key: 'solutions', icon: 'clipboard' },
+    { key: 'grading', icon: 'flag' },
+    // FocusLab: a session in class, shown with pictures (a new teacher has no subject or session yet)
+    { key: 'focusIntro', path: '/', icon: 'radio', image: '/tour/focus-tab.webp' },
+    { key: 'focusNew', icon: 'radio', image: '/tour/focus-new.webp' },
+    { key: 'focusLive', icon: 'radio', image: '/tour/focus-live.webp' },
+    { key: 'focusAfter', icon: 'radio', image: '/tour/focus-after.webp' },
     ...profileSteps(true),
     { key: 'help', target: 'help', icon: 'compass' },
     { key: 'doneStaff', icon: 'flag' },
@@ -60,6 +78,9 @@ export const TOURS: Record<string, TourStep[]> = {
     { key: 'consoleAdmin', target: 'home-console', path: '/', icon: 'terminal' },
     { key: 'bank', target: 'nav-bank', icon: 'book' },
     { key: 'adminArea', target: 'admin-link', icon: 'settings' },
+    { key: 'subjectsVsBank', icon: 'route' },
+    { key: 'solutions', icon: 'clipboard' },
+    { key: 'grading', icon: 'flag' },
     ...profileSteps(true),
     { key: 'help', target: 'help', icon: 'compass' },
     { key: 'doneStaff', icon: 'flag' },
@@ -72,6 +93,7 @@ export const TOURS: Record<string, TourStep[]> = {
     { key: 'taskTests', target: 'task-tests', icon: 'flask' },
     { key: 'taskTutor', target: 'task-tabs', icon: 'route' },
     { key: 'taskStart', target: 'task-start', icon: 'play' },
+    { key: 'taskFinish', target: 'task-finish', icon: 'flag' },
   ],
 }
 

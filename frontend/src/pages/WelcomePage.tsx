@@ -4,7 +4,9 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Loader2 } from 'lucide-react'
 import { useAuth } from '../contexts/AuthContext'
 import { useLanguage } from '../i18n/LanguageContext'
-import { profileApi } from '../services/api'
+import { authApi, profileApi, subjectsApi } from '../services/api'
+import SubjectPicker from '../components/SubjectPicker'
+import RecoveryFields, { recoveryOk } from '../components/RecoveryFields'
 import { Profile } from '../types'
 import AuthLayout from '../components/AuthLayout'
 import ProfileBasics from '../components/ProfileBasics'
@@ -25,7 +27,16 @@ export default function WelcomePage() {
   const [title, setTitle] = useState<string | null>(null)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
-  const kind = user?.role === 'student' ? 'student' : 'teacher'
+  // asked here when missing (accounts made before): the secret word, a FINKI student's subjects
+  const needWord = user?.auth_provider !== 'microsoft' && user?.role !== 'admin' && user?.recovery_set === false
+  const [question, setQuestion] = useState('')
+  const [answer, setAnswer] = useState('')
+  // a FINKI student: the subjects they take part in; a FINKI teacher (e.g. signed in with Microsoft): the ones they teach
+  // every learner (FINKI or not): the subjects they practise; a FINKI teacher: the ones they teach
+  const needSubjects = user?.role !== 'admin' && !(user?.category === 'finki_staff' && user?.role !== 'teacher') && user?.subjects_chosen === false
+  const [subjectIds, setSubjectIds] = useState<string[]>([])
+  const { data: catalogue } = useQuery({ queryKey: ['signup-subjects'], queryFn: authApi.subjects, enabled: needSubjects })
+  const kind = user?.category === 'finki_student' ? 'student' : user?.role === 'teacher' ? 'teacher' : null
   const nameV = name ?? p?.name ?? user?.name ?? ''
   const yearV = year ?? p?.study_year ?? null
   const titleV = title ?? p?.title ?? ''
@@ -36,11 +47,15 @@ export default function WelcomePage() {
     if (!photo && !user?.avatar_url) { setError(t('reg.needPhoto')); return }
     if (kind === 'student' && !yearV) { setError(t('reg.needYear')); return }
     if (kind === 'teacher' && !titleV.trim()) { setError(t('reg.needTitle')); return }
+    if (needWord && !recoveryOk(question, answer)) { setError(t('err.auth.recoveryNeeded' as any)); return }
+    if (needSubjects && !subjectIds.length) { setError(t(kind === 'teacher' ? 'err.auth.subjectsNeededTeacher' : 'err.auth.subjectsNeeded' as any)); return }
     setLoading(true)
     try {
       await profileApi.update({ name: nameV, bio: p?.bio ?? '', show_email: p?.show_email ?? true,
         study_year: kind === 'student' ? yearV : null, title: kind === 'teacher' ? titleV : '' })
       if (photo) await profileApi.uploadAvatar(await squareJpeg(photo))
+      if (needWord) await profileApi.setRecovery(question, answer)
+      if (needSubjects) await subjectsApi.setMine(subjectIds)
       await refreshUser()
       qc.invalidateQueries({ queryKey: ['profile'] })
       if (user) { setFlag(START_KEY); markNewcomer(user.id) }
@@ -63,6 +78,8 @@ export default function WelcomePage() {
         </div>
         <ProfileBasics kind={kind} photo={photo} onPhoto={setPhoto} currentPhoto={user?.avatar_url}
           year={yearV} onYear={setYear} title={titleV} onTitle={setTitle} />
+        {needWord && <RecoveryFields question={question} onQuestion={setQuestion} answer={answer} onAnswer={setAnswer} />}
+        {needSubjects && <SubjectPicker subjects={catalogue?.subjects ?? []} value={subjectIds} onChange={setSubjectIds} year={kind === 'student' ? yearV : null} teacher={kind === 'teacher'} learner={kind === null} />}
         {error && <p role="alert" className="text-sm text-bad bg-bad-soft rounded-lg px-3 py-2">{error}</p>}
         <button type="submit" disabled={loading} className="btn-primary btn-lg w-full">
           {loading && <Loader2 size={16} className="animate-spin" />} {t('welcome.go')}

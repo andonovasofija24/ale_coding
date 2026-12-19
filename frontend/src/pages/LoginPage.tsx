@@ -71,7 +71,10 @@ export default function LoginPage() {
           />
         </div>
         <div>
-          <label htmlFor="password" className="field-label">{t('auth.password')}</label>
+          <div className="flex items-baseline justify-between gap-2">
+            <label htmlFor="password" className="field-label">{t('auth.password')}</label>
+            <Link to="/forgot" className="text-[12.5px] font-semibold text-cobalt hover:underline">{t('forgot.link')}</Link>
+          </div>
           <PasswordInput
             id="password"
             autoComplete="current-password"
